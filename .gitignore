@@ -1,0 +1,9 @@
+.DS_Store
+.env
+frontend/.env
+frontend/.env.example
+__pycache__/
+*.log
+backend/agent.log
+backend/bookings_demo.json
+backend/patients_demo.json

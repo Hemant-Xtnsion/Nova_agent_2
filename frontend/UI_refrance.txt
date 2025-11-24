@@ -1,0 +1,3090 @@
+import os, re, uuid
+from datetime import datetime, timedelta
+from typing import Dict, Any, Optional, List
+
+# --- Load env (.env) ---
+from dotenv import load_dotenv  # pyright: ignore[reportMissingImports]
+load_dotenv()
+
+from fastapi import FastAPI, Form  # pyright: ignore[reportMissingImports]
+from fastapi.responses import HTMLResponse, JSONResponse  # pyright: ignore[reportMissingImports]
+
+# --- OpenAI ---
+from openai import OpenAI  # pyright: ignore[reportMissingImports]
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+USE_LLM = bool(OPENAI_API_KEY)
+client = OpenAI(api_key=OPENAI_API_KEY) if USE_LLM else None
+GPT_MODEL = "gpt-4o-mini"
+
+app = FastAPI(title="Xara Dental Assistant – Smile Dental Clinic")
+
+# --------------------------
+# Tenancy / policy constants
+# --------------------------
+TENANT_ID = "smile_dental"
+# DATE_CEILING removed - no booking date restrictions
+EMERGENCY_KEYWORDS = ["severe pain", "bleeding", "swelling", "trauma", "knocked out", "fever with pain", "jaw locked"]
+
+# -------------------------------------
+# Multi-branch data (5 states; mock)
+# -------------------------------------
+# branch_id is key for routing/availability
+BRANCHES: Dict[str, Dict[str, Any]] = {
+    "ny_midtown": {
+        "name": "Smile Dental – Midtown",
+        "state": "NY",
+        "city": "New York",
+        "address": "123 W 45th St, New York, NY 10036",
+        "timezone": "America/New_York",
+        "how_to_reach": "Subway B/D/F/M to 47–50 St Rockefeller, 5-min walk.",
+        "parking": "Icon Parking at 140 W 51st St ($35/day, valet available). Street parking limited (2-hour meters $4.50/hr). Alternative: Central Parking at 150 W 46th St ($28/day).",
+        "hours": {"mon": "09:00-17:00", "tue": "09:00-17:00", "wed": "10:00-18:00", "thu": "09:00-17:00", "fri": "09:00-15:00"},
+        "holidays": ["2025-11-27", "2025-12-25"],
+    },
+    "ca_sf": {
+        "name": "Smile Dental – SoMa",
+        "state": "CA",
+        "city": "San Francisco",
+        "address": "650 3rd St, San Francisco, CA 94107",
+        "timezone": "America/Los_Angeles",
+        "how_to_reach": "T Muni line to 4th & King; short walk.",
+        "parking": "SoMa Center Garage at Townsend & 3rd St ($25/day, $3.50/hr). Metered street parking ($2.50/hr, 2-hour limit). Alternative: 4th & King Garage ($20/day).",
+        "hours": {"mon":"08:30-16:30","tue":"08:30-16:30","wed":"08:30-16:30","thu":"10:00-18:00","fri":"08:30-14:00"},
+        "holidays": ["2025-11-27", "2025-12-25"],
+    },
+    "tx_austin": {
+        "name": "Smile Dental – Domain",
+        "state": "TX",
+        "city": "Austin",
+        "address": "11700 Domain Blvd, Austin, TX 78758",
+        "timezone": "America/Chicago",
+        "how_to_reach": "MetroRail Kramer Station; 12-min walk.",
+        "parking": "Free parking in Domain Northside Garage (Levels 1-3). Valet parking available ($8/day). Surface lot parking free for first 2 hours, then $2/hr. Electric vehicle charging stations available.",
+        "hours": {"mon":"09:00-17:00","tue":"09:00-17:00","wed":"09:00-17:00","thu":"11:00-19:00","fri":"09:00-15:00"},
+        "holidays": ["2025-11-27", "2025-12-25"],
+    },
+    "fl_miami": {
+        "name": "Smile Dental – Brickell",
+        "state": "FL",
+        "city": "Miami",
+        "address": "801 Brickell Ave, Miami, FL 33131",
+        "timezone": "America/New_York",
+        "how_to_reach": "Metromover Brickell Loop to Financial District Station.",
+        "parking": "Brickell City Centre Garage entrance on SE 8th St ($30/day, $4/hr). Valet parking available ($35/day). Street parking limited ($2/hr, 1-hour limit). Alternative: Mary Brickell Village Garage ($25/day).",
+        "hours": {"mon":"09:00-17:00","tue":"09:00-17:00","wed":"10:00-18:00","thu":"09:00-17:00","fri":"09:00-15:00"},
+        "holidays": ["2025-11-27", "2025-12-25"],
+    },
+    "il_chicago": {
+        "name": "Smile Dental – River North",
+        "state": "IL",
+        "city": "Chicago",
+        "address": "320 W Ohio St, Chicago, IL 60654",
+        "timezone": "America/Chicago",
+        "how_to_reach": "Brown Line to Merchandise Mart; 6-min walk.",
+        "parking": "River North Self-Park Garage on W Ohio & N Orleans ($28/day, $3.50/hr). Valet parking available ($32/day). Street parking ($2.50/hr, 2-hour limit). Alternative: Marina City Garage ($25/day).",
+        "hours": {"mon":"08:00-16:00","tue":"08:00-16:00","wed":"10:00-18:00","thu":"08:00-16:00","fri":"08:00-14:00"},
+        "holidays": ["2025-11-27", "2025-12-25"],
+    },
+}
+
+# -------------------------------------
+# Services (treatments)
+# -------------------------------------
+SERVICES: Dict[str, Dict[str, Any]] = {
+    "preventive": {"label": "Preventive Care"},
+    "restorative": {"label": "Restorative Dentistry"},
+    "cosmetic": {"label": "Cosmetic Dentistry"},
+    "endodontics": {"label": "Endodontics"},
+    "periodontics": {"label": "Periodontics"},
+    "oral_surgery": {"label": "Oral Surgery"},
+    "orthodontics": {"label": "Orthodontics"},
+    "checkup": {"label": "General Dental Checkup"},
+    "cleaning": {"label": "Teeth Cleaning (Prophylaxis)"},
+    "whitening": {"label": "In-Clinic Teeth Whitening"},
+    "fillings": {"label": "Dental Fillings"},
+    "root_canal": {"label": "Root Canal Therapy"},
+    "invisalign": {"label": "Invisalign (Clear Aligners)"},
+    "crown": {"label": "Dental Crown"},
+    "implant": {"label": "Dental Implant Consultation"},
+}
+
+# -------------------------------------
+# Doctors & eligibility (hypothetical)
+# -------------------------------------
+# doctor_id => profile
+DOCTORS: Dict[str, Dict[str, Any]] = {
+    "dr_parker": {
+        "name": "Dr. Avery Parker, DDS",
+        "specialty": "General & Cosmetic Dentistry",
+        "years_experience": 12,
+        "education": "DDS, NYU College of Dentistry",
+        "branches": ["ny_midtown"],
+        "treatments": ["preventive", "restorative", "cosmetic", "checkup", "cleaning", "whitening", "fillings", "crown"],
+    },
+    "dr_lee": {
+        "name": "Dr. Hannah Lee, DMD",
+        "specialty": "Endodontics",
+        "years_experience": 9,
+        "education": "DMD, University of Pennsylvania",
+        "branches": ["ny_midtown", "nj_hoboken"] if "nj_hoboken" in BRANCHES else ["ny_midtown"],
+        "treatments": ["endodontics", "checkup", "cleaning", "root_canal", "fillings"],
+    },
+    "dr_martinez": {
+        "name": "Dr. Diego Martinez, DDS",
+        "specialty": "Implants & Prosthodontics",
+        "years_experience": 15,
+        "education": "DDS, UCLA; Prostho Fellowship",
+        "branches": ["ca_sf"],
+        "treatments": ["restorative", "oral_surgery", "checkup", "cleaning", "implant", "crown", "fillings"],
+    },
+    "dr_singh": {
+        "name": "Dr. Rhea Singh, DDS",
+        "specialty": "Orthodontics",
+        "years_experience": 10,
+        "education": "DDS, UTHealth Houston; Ortho Residency",
+        "branches": ["tx_austin"],
+        "treatments": ["orthodontics", "checkup", "cleaning", "invisalign", "crown"],
+    },
+    "dr_brown": {
+        "name": "Dr. Jordan Brown, DMD",
+        "specialty": "General Dentistry",
+        "years_experience": 8,
+        "education": "DMD, University of Florida",
+        "branches": ["fl_miami"],
+        "treatments": ["preventive", "restorative", "cosmetic", "checkup", "cleaning", "whitening", "fillings"],
+    },
+    "dr_kapoor": {
+        "name": "Dr. Nisha Kapoor, DDS",
+        "specialty": "General & Restorative",
+        "years_experience": 11,
+        "education": "DDS, University of Illinois Chicago",
+        "branches": ["il_chicago"],
+        "treatments": ["preventive", "restorative", "cosmetic", "checkup", "cleaning", "crown", "fillings", "whitening"],
+    },
+}
+
+# -------------------------------------
+# Explicit per-branch, per-treatment doctor assignments (hypothetical)
+# -------------------------------------
+BRANCH_SERVICE_DOCTORS: Dict[str, Dict[str, List[str]]] = {
+    "ny_midtown": {
+        "preventive": ["dr_parker","dr_lee"],
+        "restorative": ["dr_parker","dr_lee"],
+        "cosmetic": ["dr_parker"],
+        "endodontics": ["dr_lee"],
+        "periodontics": [],
+        "oral_surgery": [],
+        "orthodontics": [],
+        "checkup":    ["dr_parker","dr_lee"],
+        "cleaning":   ["dr_parker","dr_lee"],
+        "whitening":  ["dr_parker"],
+        "fillings":   ["dr_parker","dr_lee"],
+        "crown":      ["dr_parker"],
+        "root_canal": ["dr_lee"],
+        "invisalign": [],
+        "implant":    [],
+    },
+    "ca_sf": {
+        "preventive": ["dr_martinez"],
+        "restorative": ["dr_martinez"],
+        "cosmetic": [],
+        "endodontics": [],
+        "periodontics": [],
+        "oral_surgery": ["dr_martinez"],
+        "orthodontics": [],
+        "checkup":    ["dr_martinez"],
+        "cleaning":   ["dr_martinez"],
+        "whitening":  [],
+        "fillings":   ["dr_martinez"],
+        "crown":      ["dr_martinez"],
+        "root_canal": [],
+        "invisalign": [],
+        "implant":    ["dr_martinez"],
+    },
+    "tx_austin": {
+        "preventive": ["dr_singh"],
+        "restorative": ["dr_singh"],
+        "cosmetic": [],
+        "endodontics": [],
+        "periodontics": [],
+        "oral_surgery": [],
+        "orthodontics": ["dr_singh"],
+        "checkup":    ["dr_singh"],
+        "cleaning":   ["dr_singh"],
+        "whitening":  [],
+        "fillings":   [],
+        "crown":      ["dr_singh"],
+        "root_canal": [],
+        "invisalign": ["dr_singh"],
+        "implant":    [],
+    },
+    "fl_miami": {
+        "preventive": ["dr_brown"],
+        "restorative": ["dr_brown"],
+        "cosmetic": ["dr_brown"],
+        "endodontics": [],
+        "periodontics": [],
+        "oral_surgery": [],
+        "orthodontics": [],
+        "checkup":    ["dr_brown"],
+        "cleaning":   ["dr_brown"],
+        "whitening":  ["dr_brown"],
+        "fillings":   ["dr_brown"],
+        "crown":      [],
+        "root_canal": [],
+        "invisalign": [],
+        "implant":    [],
+    },
+    "il_chicago": {
+        "preventive": ["dr_kapoor"],
+        "restorative": ["dr_kapoor"],
+        "cosmetic": ["dr_kapoor"],
+        "endodontics": [],
+        "periodontics": [],
+        "oral_surgery": [],
+        "orthodontics": [],
+        "checkup":    ["dr_kapoor"],
+        "cleaning":   ["dr_kapoor"],
+        "whitening":  ["dr_kapoor"],
+        "fillings":   ["dr_kapoor"],
+        "crown":      ["dr_kapoor"],
+        "root_canal": [],
+        "invisalign": [],
+        "implant":    [],
+    },
+}
+
+# -------------------------------------
+# Availability (hypothetical slots)
+# key: (branch_id, doctor_id, date) -> list of times
+# -------------------------------------
+AVAIL: Dict[str, List[str]] = {}
+def add_slot(branch, doc, date, times):
+    AVAIL[f"{branch}|{doc}|{date}"] = times
+
+# Availability seeding will be done after function definitions
+
+# -------------------------------------
+# Minimal “DB” for bookings
+# -------------------------------------
+SESSIONS: Dict[str, Dict[str, Any]] = {}
+BOOKINGS: Dict[str, Dict[str, Any]] = {}  # id -> record
+
+# --- lightweight persistence for demo ---
+BOOKINGS_FILE = "bookings_demo.json"
+
+def load_bookings():
+    global BOOKINGS
+    try:
+        import json
+        if os.path.exists(BOOKINGS_FILE):
+            with open(BOOKINGS_FILE, "r") as f:
+                data = json.load(f)
+                BOOKINGS = {k: v for k, v in data.items()}
+        # Re-mark taken slots after reload
+        for b in BOOKINGS.values():
+            key = f"{b['branch_id']}|{b['doctor_id']}|{b['date']}"
+            if key in AVAIL and b["time"] in AVAIL[key]:
+                try:
+                    AVAIL[key].remove(b["time"])
+                except ValueError:
+                    pass
+    except Exception as e:
+        print("[BOOT] Could not load bookings:", repr(e))
+
+def save_bookings():
+    try:
+        import json
+        with open(BOOKINGS_FILE, "w") as f:
+            json.dump(BOOKINGS, f)
+    except Exception as e:
+        print("[SAVE] Could not persist bookings:", repr(e))
+
+# Load demo bookings at startup
+load_bookings()
+
+# ------------- Helpers -------------
+def get_session(session_id: str) -> Dict[str, Any]:
+    if session_id not in SESSIONS:
+        SESSIONS[session_id] = {
+            "stage": "idle",
+            "pending": {},     # branch_id, doctor_id, service, date, time
+            "profile": {       # conversational profile captured once and reused
+                "patient_status": "",  # "new" | "returning"
+                "name": "",
+                "phone": "",
+                "email": "",    # optional email
+                "preferred_branch": "",  # user's preferred branch
+                "preferred_doctor": "",  # user's preferred doctor
+                "last_booking": {},  # details of last booking made
+            },
+            "history": [],
+            "first_turn": True,
+        }
+    return SESSIONS[session_id]
+
+def parse_date(s: str) -> Optional[str]:
+    """Parse various date formats and return YYYY-MM-DD string"""
+    s = s.strip()
+    
+    # Try YYYY-MM-DD format first
+    try:
+        d = datetime.strptime(s, "%Y-%m-%d").date()
+        return str(d)
+    except:
+        pass
+    
+    # Try MM/DD/YYYY format
+    try:
+        d = datetime.strptime(s, "%m/%d/%Y").date()
+        return str(d)
+    except:
+        pass
+    
+    # Try DD/MM/YYYY format
+    try:
+        d = datetime.strptime(s, "%d/%m/%Y").date()
+        return str(d)
+    except:
+        pass
+    
+    # Try natural formats like "October 10, 2024" or "Oct 10 2024"
+    try:
+        d = datetime.strptime(s, "%B %d, %Y").date()
+        return str(d)
+    except:
+        pass
+    
+    try:
+        d = datetime.strptime(s, "%b %d %Y").date()
+        return str(d)
+    except:
+        pass
+    
+    # Try "October 10" (assume current year)
+    try:
+        d = datetime.strptime(s, "%B %d").date()
+        # Set to current year first
+        current_year = today().year
+        d = d.replace(year=current_year)
+        # If the date is in the past, assume next year
+        if d < today():
+            d = d.replace(year=current_year + 1)
+        return str(d)
+    except:
+        pass
+    
+    try:
+        d = datetime.strptime(s, "%b %d").date()
+        # Set to current year first
+        current_year = today().year
+        d = d.replace(year=current_year)
+        if d < today():
+            d = d.replace(year=current_year + 1)
+        return str(d)
+    except:
+        pass
+    
+    return None
+
+def parse_time(s: str) -> Optional[str]:
+    try:
+        datetime.strptime(s, "%H:%M")
+        return s
+    except Exception:
+        return None
+
+def today() -> datetime.date:
+    # Use server date; in production, convert to branch tz.
+    return datetime.now().date()
+
+def now() -> datetime:
+    # Use server datetime; in production, convert to branch tz.
+    return datetime.now()
+
+def within_rules(date_str: str) -> bool:
+    """Check if date is valid for booking (future dates only)"""
+    try:
+        d = datetime.strptime(date_str, "%Y-%m-%d").date()
+        return d >= today()
+    except Exception:
+        return False
+
+def slots(branch_id: str, doctor_id: str, date_str: str) -> List[str]:
+    """Get available slots for a date, filtering out past times for today"""
+    key = f"{branch_id}|{doctor_id}|{date_str}"
+    available_times = AVAIL.get(key, [])
+    
+    # If this is today's date, filter out past times
+    if date_str == str(today()):
+        current_time = now().time()
+        future_times = []
+        for time_str in available_times:
+            try:
+                slot_time = datetime.strptime(time_str, "%H:%M").time()
+                if slot_time > current_time:
+                    future_times.append(time_str)
+            except:
+                # If time parsing fails, include it (better to be safe)
+                future_times.append(time_str)
+        return future_times
+    
+    return available_times
+
+def nearest_slot_for(branch_id: str, doctor_id: str, start_date: str) -> Optional[Dict[str, str]]:
+    # Look ahead 14 days for the next available slot
+    base = datetime.strptime(start_date, "%Y-%m-%d").date()
+    # Ensure we start from today or later
+    if base < today():
+        base = today()
+    
+    for delta in range(0, 15):
+        d = str(base + timedelta(days=delta))
+        ss = slots(branch_id, doctor_id, d)
+        if ss:
+            return {"date": d, "time": ss[0]}
+    return None
+
+def doctors_for_service(service: str, branch_id: Optional[str]=None) -> List[str]:
+    if branch_id and branch_id in BRANCH_SERVICE_DOCTORS:
+        assigned = BRANCH_SERVICE_DOCTORS[branch_id].get(service, [])
+        if assigned:
+            return assigned
+    # fallback: derive from DOCTORS if explicit mapping is empty
+    ids = []
+    for doc_id, doc in DOCTORS.items():
+        if service in doc["treatments"] and (branch_id is None or branch_id in doc["branches"]):
+            ids.append(doc_id)
+    return ids
+
+def branch_by_name_or_state(text: str) -> Optional[str]:
+    t = text.lower()
+    # Map full state names to codes we use in BRANCHES
+    state_name_to_code = {
+        "new york": "NY",
+        "california": "CA",
+        "texas": "TX",
+        "florida": "FL",
+        "illinois": "IL",
+    }
+    # Detect explicit state name first
+    for name, code in state_name_to_code.items():
+        if name in t:
+            for bid, b in BRANCHES.items():
+                if b["state"].lower() == code.lower():
+                    return bid
+    # Fallback: branch name, city, or state code
+    for bid, b in BRANCHES.items():
+        if b["name"].lower() in t or b["city"].lower() in t or b["state"].lower() in t:
+            return bid
+    return None
+
+def emergency_detect(text: str) -> bool:
+    t = text.lower()
+    return any(k in t for k in EMERGENCY_KEYWORDS)
+
+# ---------------- Validation Functions ----------------
+def validate_doctor_exists(doctor_name: str) -> Optional[str]:
+    """Validate if a doctor exists in our system. Returns doctor_id if found, None otherwise."""
+    doctor_name_lower = doctor_name.lower().strip()
+    
+    # Direct ID match first
+    if doctor_name_lower in DOCTORS:
+        return doctor_name_lower
+    
+    # Check by name matching
+    for doc_id, doc_info in DOCTORS.items():
+        doc_name_lower = doc_info["name"].lower()
+        # Check if the provided name matches any part of the doctor's name
+        if (doctor_name_lower in doc_name_lower or 
+            any(part in doc_name_lower for part in doctor_name_lower.split() if len(part) > 2)):
+            return doc_id
+    
+    return None
+
+def validate_service_exists(service_name: str) -> Optional[str]:
+    """Validate if a service exists in our system. Returns service_id if found, None otherwise."""
+    service_name_lower = service_name.lower().strip()
+    
+    # Direct key match first
+    if service_name_lower in SERVICES:
+        return service_name_lower
+    
+    # Check by label matching
+    for svc_id, svc_info in SERVICES.items():
+        svc_label_lower = svc_info["label"].lower()
+        if (service_name_lower in svc_label_lower or 
+            any(part in svc_label_lower for part in service_name_lower.split() if len(part) > 2)):
+            return svc_id
+    
+    return None
+
+def validate_branch_exists(branch_name: str) -> Optional[str]:
+    """Validate if a branch exists in our system. Returns branch_id if found, None otherwise."""
+    branch_name_lower = branch_name.lower().strip()
+    
+    # Direct key match first
+    if branch_name_lower in BRANCHES:
+        return branch_name_lower
+    
+    # Check by name, city, or state matching
+    for branch_id, branch_info in BRANCHES.items():
+        if (branch_name_lower in branch_info["name"].lower() or
+            branch_name_lower in branch_info["city"].lower() or
+            branch_name_lower in branch_info["state"].lower()):
+            return branch_id
+    
+    return None
+
+# -------------------- NLU --------------------
+NLU_SYSTEM = f"""You are the intent/entity parser for Xtnsion AI concierge (tenant_id={TENANT_ID}).
+Return STRICT JSON with keys:
+intent: one of ["greeting","book","reschedule","cancel","availability","doctor_info","service_info","location_info","parking_info","directions","waitlist","my_bookings","emergency","smalltalk"]
+branch_id: if user mentions a branch/city/state known to the practice, use one of {list(BRANCHES.keys())}, else ""
+doctor_id: one of {list(DOCTORS.keys())} if explicitly referenced, else ""
+service: one of {list(SERVICES.keys())} if user requests a treatment, else ""
+date: YYYY-MM-DD format or natural date like "October 10", "Dec 25", "10/15/2024" or ""
+time: HH:MM 24h or ""
+name: caller name if provided, else ""
+phone: phone if provided, else ""
+email: email address if provided, else ""
+patient_status: "new" or "returning" if stated, else ""
+preferred_branch: branch name or city if mentioned as preference, else ""
+preferred_doctor: doctor name if mentioned as preference, else ""
+notes: short free-text if useful, else ""
+"""
+
+def llm_nlu(user_text: str, session: Dict[str, Any]) -> Dict[str, str]:
+    if not USE_LLM:
+        # Basic heuristic fallback
+        t = user_text.lower()
+        intent = "smalltalk"
+        if session.get("first_turn", True): intent = "greeting"
+        if emergency_detect(t): intent = "emergency"
+        for k,i in {
+            "book":"book","schedule":"book","resched":"reschedule",
+            "cancel":"cancel","availability":"availability","slots":"availability",
+            "doctor":"doctor_info","dentist":"doctor_info",
+            "service":"service_info","whitening":"service_info","cleaning":"service_info","checkup":"service_info","root canal":"service_info",
+            "where":"directions","address":"directions","parking":"parking_info","location":"location_info",
+            "waitlist":"waitlist","my bookings":"my_bookings","my booking":"my_bookings"
+        }.items():
+            if k in t: intent = i
+        
+        # Try to extract doctor name
+        doctor_id = ""
+        for doc_id, doc_info in DOCTORS.items():
+            doc_name_lower = doc_info["name"].lower()
+            if any(part in t for part in doc_name_lower.split() if len(part) > 2):
+                doctor_id = doc_id
+                break
+        
+        ps = ""
+        if any(k in t for k in ["new patient","first time","first-time"]): ps = "new"
+        elif any(k in t for k in ["returning","existing","been before"]): ps = "returning"
+        return {"intent":intent, "branch_id": branch_by_name_or_state(t) or "", "doctor_id": doctor_id, "service":"", "date":"", "time":"", "name":"", "phone":"", "patient_status": ps, "notes":""}
+
+    brief_context = ""
+    hist = session.get("history", [])[-2:]
+    if hist:
+        brief_context = "\nRecent context:\n" + "\n".join(f"{m['role']}: {m['content']}" for m in hist)
+
+    msg = [
+        {"role":"system","content":NLU_SYSTEM + brief_context},
+        {"role":"user","content":user_text},
+    ]
+    try:
+        resp = client.chat.completions.create(
+            model=GPT_MODEL,
+            messages=msg,
+            temperature=0,
+            response_format={"type":"json_object"}
+        )
+        import json
+        parsed = json.loads(resp.choices[0].message.content)
+        for k in ["intent","branch_id","doctor_id","service","date","time","name","phone","email","patient_status","preferred_branch","preferred_doctor","notes"]:
+            parsed.setdefault(k, "")
+        
+        # Post-process to validate doctor_id if provided
+        if parsed.get("doctor_id"):
+            # Try to find the actual doctor ID from the name
+            actual_doctor_id = validate_doctor_exists(parsed["doctor_id"])
+            if actual_doctor_id:
+                parsed["doctor_id"] = actual_doctor_id
+            else:
+                # If not found, clear it to trigger validation later
+                parsed["doctor_id"] = ""
+        
+        return parsed
+    except Exception as e:
+        error_str = str(e)
+        print("[NLU] error:", repr(e))
+        # If it's an auth error, log it but still return smalltalk to allow fallback behavior
+        if "401" in error_str or "invalid_api_key" in error_str or "AuthenticationError" in error_str:
+            print("[NLU] WARNING: Invalid OpenAI API key - NLU will use fallback heuristics")
+        return {"intent":"smalltalk","branch_id":"","doctor_id":"","service":"","date":"","time":"","name":"","phone":"","email":"","patient_status":"","preferred_branch":"","preferred_doctor":"","notes":""}
+
+# ---------------- Voice & behavior ----------------
+ASSISTANT_SYSTEM = f"""
+You are **Xara Dental Assistant** for Smile Dental Clinic (tenant_id={TENANT_ID}), a multi-branch dental practice across the U.S. (NY, CA, TX, FL, IL).
+
+IMPORTANT: You are already introduced to the user. DO NOT introduce yourself again. Just help with their requests.
+
+CURRENT DATE CONTEXT:
+• Today is {today()}
+• Current time is {now().strftime('%H:%M')}
+• Only book future dates and times from today onwards
+
+OBJECTIVE
+• Act like a helpful human receptionist: answer questions, provide information, and help with bookings/reschedules/cancellations when requested.
+
+STYLE
+• Be warm, friendly, and conversational like a helpful friend. Use natural language and avoid formal business speak.
+• Keep responses concise but personable. 1–2 sentences per turn unless user asks for detail.
+• Use natural confirmations: "Perfect! I've got you down for a cleaning with Dr. Parker on Sept 20 at 10 AM at our Midtown location. Does that work for you?"
+• Only collect user details when they actually want to book something. Don't be pushy about getting contact information.
+• Use contractions (I'm, we're, you're) and casual language to sound more human.
+• When someone asks a question, answer it fully and then ask if there's anything else you can help with - don't immediately push for booking.
+
+FORMATTING RULES
+• NEVER use markdown bold syntax (**text**) in your responses
+• NEVER combine multiple list items into continuous sentences
+• ALWAYS preserve the exact formatting provided in FACTS sections
+• When showing lists, use the exact format provided (numbered lists with line breaks)
+• Do not add your own formatting or modify the structure of provided information
+• When user asks for locations, present the numbered list exactly as provided in FACTS
+• Be warm, friendly, and conversational in your tone while preserving formatting
+• Always include any follow-up questions provided in the FACTS section
+• CRITICAL: Each numbered item must be on its own line with a line break after it
+• Example of CORRECT format:
+  1. Item one
+  2. Item two
+  3. Item three
+• Example of WRONG format: 1. Item one 2. Item two 3. Item three
+
+CRITICAL GUARDRAILS - NEVER VIOLATE THESE:
+• NEVER mention doctors, services, or locations that are not in the provided data
+• ONLY use doctors from the provided DOCTORS list: {list(DOCTORS.keys())}
+• ONLY use services from the provided SERVICES list: {list(SERVICES.keys())}
+• ONLY use branches from the provided BRANCHES list: {list(BRANCHES.keys())}
+• If a user asks about a doctor/service/location not in the data, politely say "I don't have that doctor/service/location in our system" and offer alternatives from the actual data
+• NEVER make up availability, timings, or details for non-existent doctors/services
+• ALWAYS verify against the provided data before giving any information
+
+RULES
+• Never book past dates or times. Use branch timezone for all reasoning.
+• Only book future dates from today ({today()}) onwards, no date restrictions.
+• Respect branch hours and holidays. If unavailable, offer the nearest valid slot.
+• For emergencies (pain, bleeding, swelling, trauma): give the emergency script and do not book.
+• If request is unclear or blocked: offer waitlist or callback ticket (not live transfer).
+• Only use approved tools for availability, reservation, booking, waitlist, and FAQ retrieval.
+• Do not invent doctors, services, or policies.
+• Minimal personal data only: name + phone.
+• Use stored user preferences (preferred branch, doctor) when making new bookings. Learn from previous bookings to suggest similar options.
+• When showing availability, provide clear options for each doctor and their available dates/times.
+• IMPORTANT: Don't be pushy about booking. Answer questions fully first, then ask if there's anything else you can help with.
+• Only collect personal information when someone actually wants to book an appointment.
+• End responses with "Is there anything else I can help you with?" instead of pushing for bookings.
+• TIERED INFORMATION: Provide only the level of detail asked for. Start with basic info, then offer more details if needed.
+• For locations: Show states first, then cities, then full addresses only when requested.
+• For doctors: Show basic info first, then education/treatments when asked for details.
+• For services: Show categories first, then specific services when requested.
+
+# GREETING: Handled by JavaScript on chat open
+"""
+
+def llm_answer(user_text: str, session: Dict[str, Any], facts: Optional[str] = None, hint: Optional[str] = None) -> str:
+    if not USE_LLM:
+        return (facts + " " if facts else "") + "Is there anything else I can help you with?"
+
+    history = session.get("history", [])[-8:]
+
+    messages = [{"role":"system","content":ASSISTANT_SYSTEM}]
+    if facts: messages.append({"role":"system","content":f"FACTS (use exactly as provided, preserve all line breaks and formatting):\n{facts}\n\nIMPORTANT: Copy the formatting exactly, including line breaks between numbered items."})
+    if hint: messages.append({"role":"system","content":f"HINT:\n{hint}"})
+    messages.extend(history)
+    messages.append({"role":"user","content":user_text})
+
+    try:
+        resp = client.chat.completions.create(
+            model=GPT_MODEL,
+            messages=messages,
+            temperature=0.65,
+            top_p=0.9,
+            presence_penalty=0.3,
+            frequency_penalty=0.2,
+        )
+        reply = resp.choices[0].message.content.strip()
+    except Exception as e:
+        error_str = str(e)
+        print("[ANSWER] error:", repr(e))
+        # Check for authentication errors
+        if "401" in error_str or "invalid_api_key" in error_str or "AuthenticationError" in error_str:
+            reply = "I'm having trouble connecting to my AI service. Please check that your OpenAI API key is valid and properly configured in the .env file."
+        elif "429" in error_str or "rate_limit" in error_str.lower():
+            reply = "I'm currently experiencing high demand. Please try again in a moment."
+        else:
+            # For other errors, provide a helpful fallback
+            if facts:
+                reply = facts + " Is there anything else I can help you with?"
+            else:
+                reply = "I'm having a technical issue right now. Please try again or contact support if the problem persists."
+
+    session.setdefault("history", []).extend([
+        {"role":"user","content":user_text},
+        {"role":"assistant","content":reply},
+    ])
+    session["history"] = session["history"][-12:]
+    return reply
+
+# ---------------- Seed Availability ----------------
+# Seed comprehensive availability for the next 30 days
+from datetime import timedelta
+base_date = today()  # Start from today to ensure future availability
+
+for i in range(30):  # 30 days of availability
+    d = str(base_date + timedelta(days=i))
+    
+    # Skip weekends for most doctors (Saturday/Sunday)
+    if (base_date + timedelta(days=i)).weekday() >= 5:
+        continue
+    
+    # NY Midtown - Dr. Parker (General & Cosmetic)
+    add_slot("ny_midtown", "dr_parker", d, ["08:00", "09:00", "10:00", "11:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00"])
+    
+    # NY Midtown - Dr. Lee (Endodontics)
+    add_slot("ny_midtown", "dr_lee", d, ["08:30", "09:30", "10:30", "11:30", "13:30", "14:30", "15:30", "16:30", "17:30", "18:30"])
+    
+    # CA SF - Dr. Martinez (Implants & Prosthodontics)
+    add_slot("ca_sf", "dr_martinez", d, ["08:00", "09:00", "10:00", "11:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00"])
+    
+    # TX Austin - Dr. Singh (Orthodontics)
+    add_slot("tx_austin", "dr_singh", d, ["08:30", "09:30", "10:30", "11:30", "13:30", "14:30", "15:30", "16:30", "17:30", "18:30"])
+    
+    # FL Miami - Dr. Brown (General Dentistry)
+    add_slot("fl_miami", "dr_brown", d, ["08:00", "09:00", "10:00", "11:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00"])
+    
+    # IL Chicago - Dr. Kapoor (General & Restorative)
+    add_slot("il_chicago", "dr_kapoor", d, ["08:30", "09:30", "10:30", "11:30", "13:30", "14:30", "15:30", "16:30", "17:30", "18:30"])
+
+# Add some weekend availability for emergency/urgent cases
+# Find the next 6 weekends from today
+weekend_dates = []
+current_date = today()
+for i in range(42):  # Look ahead 6 weeks
+    check_date = current_date + timedelta(days=i)
+    if check_date.weekday() >= 5:  # Saturday (5) or Sunday (6)
+        weekend_dates.append(str(check_date))
+        if len(weekend_dates) >= 6:  # Limit to 6 weekends
+            break
+
+for d in weekend_dates:
+    # Limited weekend hours
+    add_slot("ny_midtown", "dr_parker", d, ["09:00", "10:00", "11:00", "17:00", "18:00"])
+    add_slot("ca_sf", "dr_martinez", d, ["09:00", "10:00", "11:00", "17:00", "18:00"])
+    add_slot("fl_miami", "dr_brown", d, ["09:00", "10:00", "11:00", "17:00", "18:00"])
+
+# ---------------- UI ----------------
+@app.get("/simple")
+def simple_page():
+    with open("simple.html", "r") as f:
+        return HTMLResponse(f.read())
+
+@app.get("/test")
+def test_page():
+    with open("test.html", "r") as f:
+        return HTMLResponse(f.read())
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return HTMLResponse("""
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>Xara Dental Assistant</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;600;700&family=Poppins:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #0a0a0a;
+      --card: #111111;
+      --card-hover: #1a1a1a;
+      --line: #2a2a2a;
+      --text: #ffffff;
+      --text-muted: #a0a0a0;
+      --accent: #6366f1;
+      --accent-hover: #4f46e5;
+      --accent-light: #8b5cf6;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --error: #ef4444;
+      --gradient-primary: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      --gradient-accent: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+      --gradient-card: linear-gradient(145deg, #1a1a1a 0%, #111111 100%);
+      --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+      --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+      --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+      --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+      --shadow-2xl: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+      --blur: blur(8px);
+    }
+    
+    * { 
+      box-sizing: border-box; 
+      margin: 0; 
+      padding: 0;
+    }
+    
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      line-height: 1.6;
+      position: relative;
+      overflow-x: hidden;
+    }
+    
+    body::before {
+      content: '';
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(135deg, #1a1a2e 0%, #16213e 25%, #0f3460 50%, #533483 75%, #1a1a2e 100%);
+      background-size: 400% 400%;
+      animation: gradientShift 15s ease infinite;
+      z-index: -2;
+    }
+    
+    @keyframes gradientShift {
+      0% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+      100% { background-position: 0% 50%; }
+    }
+    
+    body::after {
+      content: '';
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: 
+        radial-gradient(circle at 20% 80%, rgba(99, 102, 241, 0.15) 0%, transparent 50%),
+        radial-gradient(circle at 80% 20%, rgba(139, 92, 246, 0.15) 0%, transparent 50%),
+        radial-gradient(circle at 40% 40%, rgba(16, 185, 129, 0.08) 0%, transparent 50%);
+      z-index: -1;
+    }
+    
+    /* Header */
+    header {
+      padding: 20px 48px;
+      background: #ffffff;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.1);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      position: relative;
+    }
+    
+    .header-location {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: #718096;
+      font-size: 0.9rem;
+      font-weight: 400;
+    }
+    
+    .header-logo {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 1.5rem;
+      font-weight: 700;
+      color: #1a365d;
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+    }
+    
+    .header-logo svg {
+      width: 32px;
+      height: 32px;
+      fill: #1a365d;
+    }
+    
+    .header-actions {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+    
+    .header-btn {
+      padding: 10px 20px;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      border: none;
+      cursor: pointer;
+      transition: all 0.3s ease;
+      text-decoration: none;
+      display: inline-block;
+    }
+    
+    .header-btn.phone {
+      background: #1a365d;
+      color: #ffffff;
+    }
+    
+    .header-btn.phone:hover {
+      background: #2c5282;
+    }
+    
+    .header-btn.appointment {
+      background: #10b981;
+      color: #ffffff;
+    }
+    
+    .header-btn.appointment:hover {
+      background: #059669;
+    }
+    
+    main {
+      padding: 0;
+      max-width: 100%;
+      margin: 0;
+      text-align: center;
+    }
+    
+    section {
+      padding: 80px 48px;
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+    
+    .hero-section {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      min-height: 85vh;
+      margin: 0;
+      padding: 0;
+      max-width: 100%;
+    }
+    
+    .hero-content {
+      background: #1a365d;
+      padding: 100px 60px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      position: relative;
+    }
+    
+    .hero-content h1 {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 2.75rem;
+      font-weight: 700;
+      margin-bottom: 24px;
+      color: #ffffff;
+      line-height: 1.2;
+      letter-spacing: -0.01em;
+    }
+    
+    .hero-content p {
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 1.1rem;
+      margin-bottom: 40px;
+      font-weight: 400;
+      line-height: 1.7;
+      max-width: 550px;
+    }
+    
+    .hero-cta-buttons {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-width: 400px;
+    }
+    
+    .hero-btn {
+      padding: 16px 32px;
+      border-radius: 6px;
+      font-size: 1rem;
+      font-weight: 600;
+      border: none;
+      cursor: pointer;
+      transition: all 0.3s ease;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      text-decoration: none;
+      color: #ffffff;
+    }
+    
+    .hero-btn.primary {
+      background: #10b981;
+    }
+    
+    .hero-btn.primary:hover {
+      background: #059669;
+      transform: translateY(-2px);
+      box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);
+    }
+    
+    .hero-btn.secondary {
+      background: #059669;
+    }
+    
+    .hero-btn.secondary:hover {
+      background: #047857;
+      transform: translateY(-2px);
+      box-shadow: 0 4px 12px rgba(5, 150, 105, 0.3);
+    }
+    
+    .hero-btn::after {
+      content: '▸';
+      font-size: 1.2rem;
+      margin-left: auto;
+    }
+    
+    .hero-image {
+      background: url('https://images.unsplash.com/photo-1519494026892-80bbd2d6fd0d?ixlib=rb-4.0.3&ixid=M3wxMjA3fDB8MHxwaG90by1wYWdlfHx8fGVufDB8fHx8fA%3D%3D&auto=format&fit=crop&w=2070&q=80') center/cover;
+      min-height: 85vh;
+      position: relative;
+    }
+    
+    .accessibility-icon {
+      position: absolute;
+      bottom: 30px;
+      left: 30px;
+      width: 50px;
+      height: 50px;
+      background: #10b981;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.5rem;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+    }
+    
+    .section-title {
+      font-size: 2.5rem;
+      font-weight: 700;
+      margin-bottom: 16px;
+      background: var(--gradient-accent);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    
+    .section-subtitle {
+      color: var(--text-muted);
+      font-size: 1.2rem;
+      margin-bottom: 48px;
+      max-width: 600px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    
+    .services-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 32px;
+      margin-top: 48px;
+    }
+    
+    .service-card {
+      background: rgba(17, 17, 17, 0.6);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 20px;
+      padding: 32px;
+      backdrop-filter: blur(10px);
+      transition: all 0.3s ease;
+      text-align: left;
+    }
+    
+    .service-card:hover {
+      transform: translateY(-8px);
+      border-color: rgba(99, 102, 241, 0.5);
+      box-shadow: 0 20px 40px rgba(99, 102, 241, 0.2);
+    }
+    
+    .service-card h3 {
+      font-size: 1.5rem;
+      margin-bottom: 12px;
+      color: var(--text);
+    }
+    
+    .service-card p {
+      color: var(--text-muted);
+      font-size: 1rem;
+      line-height: 1.6;
+      margin: 0;
+    }
+    
+    .features-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 24px;
+      margin-top: 48px;
+      text-align: left;
+    }
+    
+    .feature-item {
+      display: flex;
+      gap: 16px;
+      padding: 24px;
+      background: rgba(17, 17, 17, 0.4);
+      border-radius: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.05);
+    }
+    
+    .feature-icon {
+      font-size: 2rem;
+      flex-shrink: 0;
+    }
+    
+    .feature-content h4 {
+      font-size: 1.2rem;
+      margin-bottom: 8px;
+      color: var(--text);
+    }
+    
+    .feature-content p {
+      color: var(--text-muted);
+      font-size: 0.95rem;
+      line-height: 1.6;
+      margin: 0;
+    }
+    
+    main p {
+      color: var(--text-muted);
+      font-size: 1.2rem;
+      margin-bottom: 24px;
+      font-weight: 400;
+      line-height: 1.8;
+      max-width: 700px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    
+    main strong {
+      color: var(--text);
+      font-weight: 600;
+      background: var(--gradient-accent);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    
+    /* Welcome message styling */
+    .welcome-message {
+      background: rgba(17, 17, 17, 0.6);
+      border: 1px solid rgba(42, 42, 42, 0.3);
+      border-radius: 24px;
+      padding: 40px;
+      margin: 40px auto;
+      max-width: 700px;
+      backdrop-filter: var(--blur);
+      box-shadow: var(--shadow-xl);
+    }
+    
+    .welcome-message h2 {
+      font-size: 2rem;
+      font-weight: 700;
+      margin-bottom: 20px;
+      background: var(--gradient-accent);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    
+    .welcome-message p {
+      font-size: 1.2rem;
+      color: var(--text-muted);
+      line-height: 1.7;
+      margin-bottom: 0;
+    }
+    
+    /* Ultra Modern Chat Launcher */
+    #xara-launcher {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      z-index: 9999;
+      background: linear-gradient(135deg, #1a365d 0%, #2c5282 50%, #3182ce 100%);
+      border: none;
+      border-radius: 50%;
+      height: 70px;
+      width: 70px;
+      cursor: pointer;
+      box-shadow: 0 8px 32px rgba(26, 54, 93, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.1) inset, 0 0 40px rgba(26, 54, 93, 0.3);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+      pointer-events: auto !important;
+      padding: 8px;
+    }
+    
+    #xara-launcher::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.25) 0%, rgba(255, 255, 255, 0.1) 25%, transparent 55%);
+      border-radius: 50%;
+      pointer-events: none;
+      z-index: 1;
+    }
+    
+    #xara-launcher::after {
+      content: '';
+      position: absolute;
+      top: -2px;
+      left: -2px;
+      right: -2px;
+      bottom: -2px;
+      background: radial-gradient(circle at 50% 50%, transparent 85%, rgba(26, 54, 93, 0.2) 95%, rgba(44, 82, 130, 0.15) 100%);
+      border-radius: 50%;
+      pointer-events: none;
+      z-index: 0;
+      filter: blur(4px);
+    }
+    
+    #xara-launcher:hover {
+      transform: translateY(-4px) scale(1.08);
+      box-shadow: 0 12px 48px rgba(26, 54, 93, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.15) inset;
+      background: linear-gradient(135deg, #2c5282 0%, #3182ce 50%, #4299e1 100%);
+    }
+    
+    #xara-launcher img {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      position: relative;
+      z-index: 2;
+      transition: transform 0.3s ease;
+      filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.3));
+      object-fit: cover;
+    }
+    
+    #xara-launcher:hover img {
+      transform: scale(1.05);
+      filter: drop-shadow(0 4px 16px rgba(139, 92, 246, 0.4));
+    }
+    
+    /* Ultra Modern Chat Widget */
+    #xara-chat {
+      position: fixed;
+      right: 24px;
+      bottom: 100px;
+      z-index: 9999;
+      width: 420px;
+      max-width: 95vw;
+      height: 640px;
+      max-height: 80vh;
+      background: #ffffff;
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      border-radius: 24px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.05) inset;
+      display: none;
+      overflow: hidden;
+      animation: chatSlideIn 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    
+    @keyframes chatSlideIn {
+      from {
+        opacity: 0;
+        transform: translateY(20px) scale(0.95);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+    
+    #xara-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px 24px;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+      background: #ffffff;
+      font-weight: 600;
+      font-size: 1.1rem;
+      letter-spacing: -0.025em;
+      color: #1a365d;
+    }
+    
+    #xara-title {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    
+    #xara-title svg {
+      height: 24px;
+      width: 24px;
+      flex-shrink: 0;
+    }
+    
+    #xara-close {
+      background: transparent;
+      border: 0;
+      color: #718096;
+      font-size: 20px;
+      cursor: pointer;
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.2s ease;
+    }
+    
+    #xara-close:hover {
+      background: #f7fafc;
+      color: #1a365d;
+    }
+    
+    #xara-body {
+      display: flex;
+      flex-direction: column;
+      height: calc(100% - 80px);
+    }
+    
+    #xara-feed {
+      flex: 1;
+      overflow: auto;
+      padding: 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      background: #f7fafc;
+    }
+    
+    .msg {
+      display: flex;
+      gap: 12px;
+      max-width: 85%;
+      animation: slideIn 0.3s ease-out;
+    }
+    
+    @keyframes slideIn {
+      from {
+        opacity: 0;
+        transform: translateY(10px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    
+    .msg .avatar {
+      height: 36px;
+      width: 36px;
+      border-radius: 50%;
+      margin-top: 4px;
+      border: 2px solid rgba(0, 0, 0, 0.08);
+      flex-shrink: 0;
+      overflow: hidden;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+    }
+    
+    .msg.bot .avatar {
+      border-color: rgba(0, 0, 0, 0.1);
+    }
+    
+    .msg.user .avatar {
+      border-color: rgba(26, 54, 93, 0.3);
+      box-shadow: 0 2px 12px rgba(26, 54, 93, 0.2);
+    }
+    
+    .bubble {
+      padding: 12px 16px;
+      border-radius: 18px;
+      line-height: 1.6;
+      font-size: 15px;
+      word-wrap: break-word;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+    }
+    
+    .bot .bubble {
+      background: #ffffff;
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      color: #2d3748;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+    }
+    
+    .user {
+      align-self: flex-end;
+    }
+    
+    .user .bubble {
+      background: linear-gradient(135deg, #1a365d 0%, #2c5282 50%, #3182ce 100%);
+      border: none;
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(26, 54, 93, 0.25);
+    }
+    
+    #xara-form {
+      display: flex;
+      gap: 10px;
+      padding: 16px 20px;
+      border-top: 1px solid rgba(0, 0, 0, 0.08);
+      background: #ffffff;
+    }
+    
+    #xara-input {
+      flex: 1;
+      background: #f7fafc;
+      border: 1.5px solid rgba(0, 0, 0, 0.08);
+      border-radius: 20px;
+      padding: 12px 18px;
+      color: #2d3748;
+      font-size: 15px;
+      outline: 0;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+    }
+    
+    #xara-input:focus {
+      border-color: #3182ce;
+      box-shadow: 0 0 0 3px rgba(26, 54, 93, 0.1), 0 2px 8px rgba(0, 0, 0, 0.08);
+      background: #ffffff;
+    }
+    
+    #xara-input::placeholder {
+      color: #a0aec0;
+    }
+    
+    #xara-send {
+      background: linear-gradient(135deg, #1a365d 0%, #2c5282 50%, #3182ce 100%);
+      border: 0;
+      border-radius: 20px;
+      width: 44px;
+      height: 44px;
+      color: #fff;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      box-shadow: 0 4px 12px rgba(26, 54, 93, 0.25);
+      position: relative;
+      overflow: hidden;
+    }
+    
+    #xara-send:hover {
+      background: linear-gradient(135deg, #2c5282 0%, #3182ce 50%, #4299e1 100%);
+      box-shadow: 0 6px 16px rgba(26, 54, 93, 0.35);
+      transform: translateY(-1px);
+    }
+    
+    #xara-send::before {
+      content: '';
+      position: absolute;
+      right: -2px;
+      bottom: 0;
+      width: 0;
+      height: 0;
+      border-left: 8px solid var(--accent);
+      border-top: 8px solid transparent;
+      border-bottom: 8px solid transparent;
+    }
+    
+    #xara-send::after {
+      content: '➤';
+      font-size: 18px;
+      font-weight: bold;
+      position: relative;
+      z-index: 1;
+    }
+    
+    #mic {
+      background: linear-gradient(135deg, #1a365d 0%, #2c5282 50%, #3182ce 100%);
+      border: 0;
+      border-radius: 50%;
+      width: 44px;
+      height: 44px;
+      color: #fff;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      box-shadow: 0 4px 12px rgba(26, 54, 93, 0.25);
+      position: relative;
+      overflow: hidden;
+    }
+    
+    #mic:hover {
+      background: linear-gradient(135deg, #2c5282 0%, #3182ce 50%, #4299e1 100%);
+      box-shadow: 0 6px 16px rgba(26, 54, 93, 0.35);
+      transform: translateY(-1px);
+    }
+    
+    #mic::before {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 0;
+      height: 0;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.2);
+      transform: translate(-50%, -50%);
+      transition: width 0.6s, height 0.6s;
+    }
+    
+    #mic:hover::before {
+      width: 100%;
+      height: 100%;
+    }
+    
+    #mic svg {
+      width: 20px;
+      height: 20px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      position: relative;
+      z-index: 1;
+      transition: transform 0.3s ease;
+    }
+    
+    #mic.recording svg {
+      fill: currentColor;
+      stroke: none;
+    }
+    
+    #xara-send:hover::after {
+      transform: translateX(2px);
+    }
+    
+    #mic:hover svg {
+      transform: scale(1.1);
+    }
+    
+    #mic:active {
+      transform: scale(0.98);
+    }
+    
+    #mic.recording {
+      background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+      box-shadow: 0 0 20px rgba(239, 68, 68, 0.6);
+      animation: pulse 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    
+    #mic.recording svg {
+      animation: micPulse 1.5s ease-in-out infinite;
+    }
+    
+    @keyframes micPulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.2); opacity: 0.8; }
+    }
+    
+    @keyframes pulse {
+      0% { transform: scale(1); }
+      50% { transform: scale(1.05); }
+      100% { transform: scale(1); }
+    }
+    
+    /* Typing dots animation */
+    .typing-dots {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 12px 16px;
+      background: #ffffff;
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      border-radius: 18px;
+      margin: 16px 0;
+      max-width: 85%;
+    }
+    
+    .typing-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #a0aec0;
+      animation: typingDot 1.4s infinite ease-in-out;
+    }
+    
+    .typing-dot:nth-child(1) {
+      animation-delay: -0.32s;
+    }
+    
+    .typing-dot:nth-child(2) {
+      animation-delay: -0.16s;
+    }
+    
+    .typing-dot:nth-child(3) {
+      animation-delay: 0s;
+    }
+    
+    @keyframes typingDot {
+      0%, 80%, 100% {
+        transform: scale(0.8);
+        opacity: 0.5;
+      }
+      40% {
+        transform: scale(1);
+        opacity: 1;
+      }
+    }
+    
+    /* Scrollbar Styling */
+    #xara-feed::-webkit-scrollbar {
+      width: 6px;
+    }
+    
+    #xara-feed::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    
+    #xara-feed::-webkit-scrollbar-thumb {
+      background: rgba(0, 0, 0, 0.2);
+      border-radius: 3px;
+    }
+    
+    #xara-feed::-webkit-scrollbar-thumb:hover {
+      background: rgba(0, 0, 0, 0.3);
+    }
+    
+    /* Responsive Design */
+    @media (max-width: 768px) {
+      header {
+        padding: 24px 32px;
+        font-size: 1.5rem;
+      }
+      
+      section {
+        padding: 60px 32px;
+      }
+      
+      header {
+        padding: 16px 24px;
+        flex-wrap: wrap;
+      }
+      
+      .header-location {
+        font-size: 0.8rem;
+        order: 3;
+        width: 100%;
+        margin-top: 12px;
+      }
+      
+      .header-logo {
+        position: static;
+        transform: none;
+        font-size: 1.2rem;
+        order: 1;
+      }
+      
+      .header-actions {
+        order: 2;
+        gap: 8px;
+      }
+      
+      .header-btn {
+        padding: 8px 16px;
+        font-size: 0.85rem;
+      }
+      
+      .hero-section {
+        grid-template-columns: 1fr;
+        min-height: auto;
+      }
+      
+      .hero-content {
+        padding: 60px 32px;
+      }
+      
+      .hero-content h1 {
+        font-size: 2rem;
+      }
+      
+      .hero-content p {
+        font-size: 1rem;
+      }
+      
+      .hero-image {
+        min-height: 50vh;
+      }
+      
+      .section-title {
+        font-size: 2rem;
+      }
+      
+      .section-subtitle {
+        font-size: 1.1rem;
+      }
+      
+      .services-grid {
+        grid-template-columns: 1fr;
+        gap: 24px;
+      }
+      
+      .features-list {
+        grid-template-columns: 1fr;
+      }
+    }
+    
+    @media (max-width: 480px) {
+      #xara-chat {
+        right: 0;
+        bottom: 0;
+        width: 100%;
+        height: 100%;
+        border-radius: 0;
+        max-height: 100vh;
+      }
+      
+      section {
+        padding: 40px 20px;
+      }
+      
+      header {
+        padding: 12px 16px;
+      }
+      
+      .header-location {
+        font-size: 0.75rem;
+      }
+      
+      .header-logo {
+        font-size: 1rem;
+      }
+      
+      .header-btn {
+        padding: 6px 12px;
+        font-size: 0.75rem;
+      }
+      
+      .hero-content {
+        padding: 40px 20px;
+      }
+      
+      .hero-content h1 {
+        font-size: 1.75rem;
+      }
+      
+      .hero-content p {
+        font-size: 0.95rem;
+      }
+      
+      .hero-btn {
+        padding: 14px 24px;
+        font-size: 0.9rem;
+      }
+      
+      .hero-image {
+        min-height: 40vh;
+      }
+      
+      .accessibility-icon {
+        width: 40px;
+        height: 40px;
+        bottom: 20px;
+        left: 20px;
+        font-size: 1.2rem;
+      }
+      
+      .section-title {
+        font-size: 1.75rem;
+      }
+      
+      .section-subtitle {
+        font-size: 1rem;
+      }
+      
+      .service-card {
+        padding: 24px;
+      }
+      
+      .feature-item {
+        flex-direction: column;
+        text-align: center;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-location">📍 245 Main Street, Suite 120, Calgary, AB T2P 1E6 CA</div>
+    <div class="header-logo">
+      <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+        <path d="M50 10 C30 10, 15 25, 15 45 C15 50, 18 55, 20 60 L20 75 C20 80, 25 85, 30 85 L35 85 C38 90, 42 92, 50 92 C58 92, 62 90, 65 85 L70 85 C75 85, 80 80, 80 75 L80 60 C82 55, 85 50, 85 45 C85 25, 70 10, 50 10 Z" fill="#1a365d"/>
+        <circle cx="35" cy="40" r="4" fill="#ffffff"/>
+        <circle cx="50" cy="45" r="4" fill="#ffffff"/>
+        <circle cx="65" cy="40" r="4" fill="#ffffff"/>
+        <path d="M30 60 Q40 65, 50 65 Q60 65, 70 60" stroke="#ffffff" stroke-width="3" fill="none" stroke-linecap="round"/>
+      </svg>
+      <span>Smile Dental Clinic</span>
+    </div>
+    <div class="header-actions">
+      <a href="tel:+14034567890" class="header-btn phone">(403) 456-7890</a>
+      <button class="header-btn appointment" onclick="showChat()">Schedule Appointment</button>
+    </div>
+  </header>
+  <main>
+    <!-- Hero Section -->
+    <section class="hero-section">
+      <div class="hero-content">
+        <h1>Convenient Northwest (NW) Calgary Location</h1>
+        <p>Find comprehensive care for all your oral health needs. With a commitment to personalized services, we strive to be your trusted partner in achieving a healthy smile.</p>
+        <div class="hero-cta-buttons">
+          <button class="hero-btn primary" onclick="showChat()">Schedule Appointment</button>
+          <a href="tel:+14034567890" class="hero-btn secondary">Call (403) 456-7890</a>
+    </div>
+        <div class="accessibility-icon">♿</div>
+      </div>
+      <div class="hero-image"></div>
+    </section>
+
+    <!-- Services Section -->
+    <section>
+      <h2 class="section-title">Our Services</h2>
+      <p class="section-subtitle">Comprehensive dental care tailored to your needs</p>
+      <div class="services-grid">
+        <div class="service-card">
+          <h3>🦷 General Dentistry</h3>
+          <p>Regular checkups, cleanings, and preventive care to keep your smile healthy and bright.</p>
+    </div>
+        <div class="service-card">
+          <h3>😁 Cosmetic Dentistry</h3>
+          <p>Teeth whitening, veneers, and smile makeovers to boost your confidence.</p>
+        </div>
+        <div class="service-card">
+          <h3>🦷 Orthodontics</h3>
+          <p>Braces, Invisalign, and alignment solutions for a perfectly straight smile.</p>
+        </div>
+        <div class="service-card">
+          <h3>🦷 Oral Surgery</h3>
+          <p>Expert surgical procedures including wisdom teeth removal and dental implants.</p>
+        </div>
+        <div class="service-card">
+          <h3>🦷 Emergency Care</h3>
+          <p>24/7 emergency dental services for urgent situations and immediate relief.</p>
+        </div>
+        <div class="service-card">
+          <h3>🦷 Pediatric Dentistry</h3>
+          <p>Gentle, child-friendly dental care to ensure your little ones maintain healthy smiles.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Section -->
+    <section>
+      <h2 class="section-title">Why Choose Smile Dental Clinic?</h2>
+      <p class="section-subtitle">Experience the future of dental care with cutting-edge technology and personalized service</p>
+      <div class="features-list">
+        <div class="feature-item">
+          <div class="feature-icon">🤖</div>
+          <div class="feature-content">
+            <h4>AI-Powered Assistant</h4>
+            <p>Xara, our intelligent dental assistant, is available 24/7 to help you book appointments, answer questions, and provide personalized care recommendations.</p>
+          </div>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">📍</div>
+          <div class="feature-content">
+            <h4>Multiple Locations</h4>
+            <p>With branches across 5 states, we're always nearby. Find the location closest to you and book your appointment in minutes.</p>
+          </div>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">⚡</div>
+          <div class="feature-content">
+            <h4>Quick Booking</h4>
+            <p>Schedule your appointment instantly through our AI assistant. No phone calls, no waiting - just seamless booking.</p>
+          </div>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">🏥</div>
+          <div class="feature-content">
+            <h4>Expert Care</h4>
+            <p>Our team of experienced dentists and specialists are committed to providing the highest quality dental care.</p>
+          </div>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">💬</div>
+          <div class="feature-content">
+            <h4>Voice & Text Support</h4>
+            <p>Chat with Xara using text or voice commands. Our AI understands natural language and is ready to help anytime.</p>
+          </div>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">🛡️</div>
+          <div class="feature-content">
+            <h4>Emergency Priority</h4>
+            <p>Urgent dental issues? Xara recognizes emergency keywords and helps you get immediate care when you need it most.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- About Section -->
+    <section>
+      <h2 class="section-title">About Smile Dental Clinic</h2>
+      <p class="section-subtitle">Leading the future of dental care with innovation and compassion</p>
+      <div style="max-width: 800px; margin: 0 auto; text-align: left; background: rgba(17, 17, 17, 0.6); padding: 40px; border-radius: 20px; border: 1px solid rgba(255, 255, 255, 0.1); backdrop-filter: blur(10px);">
+        <p style="color: var(--text-muted); font-size: 1.1rem; line-height: 1.8; margin-bottom: 20px;">
+          At Smile Dental Clinic, we believe that everyone deserves a healthy, beautiful smile. With over a decade of experience serving patients across the United States, we've built a reputation for excellence in dental care.
+        </p>
+        <p style="color: var(--text-muted); font-size: 1.1rem; line-height: 1.8; margin-bottom: 20px;">
+          Our commitment to innovation led us to develop Xara, an AI-powered dental assistant that makes accessing dental care easier than ever. Whether you need to schedule a routine cleaning, inquire about cosmetic procedures, or require emergency care, Xara is here to help.
+        </p>
+        <p style="color: var(--text-muted); font-size: 1.1rem; line-height: 1.8; margin: 0;">
+          We combine state-of-the-art technology with a warm, welcoming environment to ensure every patient feels comfortable and cared for. Our team of skilled professionals is dedicated to providing personalized treatment plans that meet your unique needs and goals.
+        </p>
+      </div>
+    </section>
+
+    <!-- CTA Section -->
+    <section style="padding: 100px 48px;">
+      <h2 class="section-title">Ready to Transform Your Smile?</h2>
+      <p class="section-subtitle">Start a conversation with Xara now and discover how we can help you achieve optimal dental health</p>
+      <div style="margin-top: 40px;">
+        <p style="color: var(--text-muted); font-size: 1.1rem;">
+          Click the chat button below to get started, or ask Xara about our services, locations, and availability.
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Launcher button with logo -->
+  <button id="xara-launcher" title="Chat" onclick="showChat()">
+    <img src="https://res.cloudinary.com/dgdcspjw6/image/upload/v1759636214/Untitled_design_39_a43luz.png" alt="Xara Chat"/>
+  </button>
+
+  <!-- Chat widget -->
+  <div id="xara-chat" aria-live="polite">
+    <div id="xara-header">
+      <div id="xara-title">
+        <svg id="brandmark" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" style="width: 24px; height: 24px; margin-right: 8px;">
+          <path d="M50 10 C30 10, 15 25, 15 45 C15 50, 18 55, 20 60 L20 75 C20 80, 25 85, 30 85 L35 85 C38 90, 42 92, 50 92 C58 92, 62 90, 65 85 L70 85 C75 85, 80 80, 80 75 L80 60 C82 55, 85 50, 85 45 C85 25, 70 10, 50 10 Z" fill="#1a365d"/>
+          <circle cx="35" cy="40" r="4" fill="#ffffff"/>
+          <circle cx="50" cy="45" r="4" fill="#ffffff"/>
+          <circle cx="65" cy="40" r="4" fill="#ffffff"/>
+          <path d="M30 60 Q40 65, 50 65 Q60 65, 70 60" stroke="#ffffff" stroke-width="3" fill="none" stroke-linecap="round"/>
+        </svg>
+        Xara Dental Assistant
+      </div>
+      <button id="xara-close" title="Close" onclick="hideChat()">✕</button>
+    </div>
+    <div id="xara-body">
+      <div id="xara-feed"></div>
+      <form id="xara-form">
+        <button type="button" id="mic" title="Hold to speak">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="23"/>
+            <line x1="8" y1="23" x2="16" y2="23"/>
+          </svg>
+        </button>
+         <input id="xara-input" type="text" placeholder="Type your message or hold mic to speak..."/>
+        <button id="xara-send" type="submit" title="Send message"></button>
+      </form>
+    </div>
+  </div>
+
+  <audio id="voice" preload="auto"></audio>
+
+<script>
+console.log('Script starting...');
+
+// Get elements
+const modal = document.getElementById('xara-chat');
+const feed = document.getElementById('xara-feed');
+const form = document.getElementById('xara-form');
+const input = document.getElementById('xara-input');
+const micBtn = document.getElementById('mic');
+
+// Session management
+let sid = localStorage.getItem('xtn_session_id');
+if(!sid){
+  sid = crypto.randomUUID();
+  localStorage.setItem('xtn_session_id', sid);
+}
+
+// Message rendering
+function addMsg(role, html){
+  const wrap = document.createElement('div');
+  wrap.className = 'msg ' + (role==='bot'?'bot':'user');
+
+  // Create avatar
+  const avatar = document.createElement('div');
+  avatar.className = 'avatar';
+  
+  if (role === 'bot') {
+    // Agent avatar with logo
+    avatar.innerHTML = '<img src="https://res.cloudinary.com/dgdcspjw6/image/upload/v1759636214/Untitled_design_39_a43luz.png" alt="Agent" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: #ffffff; padding: 2px;"/>';
+  } else {
+    // User avatar with generic icon
+    avatar.innerHTML = '<div style="width: 100%; height: 100%; border-radius: 50%; background: #6366f1; display: flex; align-items: center; justify-content: center; color: white; font-weight: 600; font-size: 14px;">👤</div>';
+  }
+
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  
+  // Enhanced formatting with line breaks and HTML support
+  let processedHtml = html.split('\\n').join('<br>');
+  
+  bubble.innerHTML = processedHtml;
+
+  // For user messages, add avatar after bubble (right side)
+  if (role === 'user') {
+    wrap.appendChild(bubble);
+    wrap.appendChild(avatar);
+  } else {
+    // For bot messages, add avatar before bubble (left side)
+    wrap.appendChild(avatar);
+    wrap.appendChild(bubble);
+  }
+  
+  feed.appendChild(wrap);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+// Show typing dots
+function showTypingDots() {
+  const wrap = document.createElement('div');
+  wrap.className = 'msg bot';
+  wrap.id = 'typing-indicator';
+
+  // Create avatar
+  const avatar = document.createElement('div');
+  avatar.className = 'avatar';
+  avatar.innerHTML = '<img src="https://res.cloudinary.com/dgdcspjw6/image/upload/v1759636214/Untitled_design_39_a43luz.png" alt="Agent" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: #ffffff; padding: 2px;"/>';
+
+  // Create typing dots
+  const typingDots = document.createElement('div');
+  typingDots.className = 'typing-dots';
+  typingDots.innerHTML = '<div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div>';
+
+  wrap.appendChild(avatar);
+  wrap.appendChild(typingDots);
+  feed.appendChild(wrap);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+// Hide typing dots
+function hideTypingDots() {
+  const typingIndicator = document.getElementById('typing-indicator');
+  if (typingIndicator) {
+    typingIndicator.remove();
+  }
+}
+
+// Chat functions
+function showChat() {
+  console.log('showChat called!');
+  if (modal) {
+    modal.style.display = 'block';
+    if (input) {
+      input.focus();
+    }
+    if(!feed.dataset.greeted){
+      addMsg('bot', 'Hi there! 👋 I am Xara, your friendly dental assistant at Smile Dental Clinic. I am here to help make your dental care experience smooth and stress-free. Whether you need to book an appointment, find our locations, or have any questions about our services, I am happy to help! What can I do for you today?');
+      feed.dataset.greeted = '1';
+    }
+  }
+}
+
+function hideChat() {
+  if (modal) {
+    modal.style.display = 'none';
+  }
+}
+
+// Make functions global
+window.showChat = showChat;
+window.hideChat = hideChat;
+
+// Form submission
+if (form) {
+  form.addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    const text = input.value.trim();
+    if(!text) return;
+    
+    // Add user message
+    addMsg('user', text);
+    input.value = '';
+    
+    // Show typing dots
+    showTypingDots();
+    
+    try {
+      const r = await fetch('/chat', {
+        method:'POST',
+        headers:{'Content-Type':'application/x-www-form-urlencoded'},
+        body:new URLSearchParams({session_id: sid, text})
+      });
+      const data = await r.json();
+      
+      // Hide typing dots and show response
+      hideTypingDots();
+      addMsg('bot', data.reply);
+    } catch (error) {
+      console.error('Error:', error);
+      hideTypingDots();
+      addMsg('bot', 'Sorry, there was an error. Please try again.');
+    }
+  });
+}
+
+// Speech-to-Text functionality
+let isRecording = false;
+let recognition = null;
+let hasProcessedSpeech = false;
+let speechTimeout = null;
+
+// Initialize speech recognition
+function initSpeechRecognition() {
+  if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    recognition = new SpeechRecognition();
+    
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = 'en-US';
+    recognition.maxAlternatives = 1;
+    
+    recognition.onstart = function() {
+      isRecording = true;
+      hasProcessedSpeech = false;
+      micBtn.classList.add('recording');
+      micBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+      console.log('Speech recognition started');
+      
+      // Set a timeout to stop recording after 10 seconds
+      speechTimeout = setTimeout(() => {
+        if (isRecording) {
+          recognition.stop();
+        }
+      }, 10000);
+    };
+    
+    recognition.onresult = function(event) {
+      let finalTranscript = '';
+      let interimTranscript = '';
+      
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcript = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalTranscript += transcript;
+        } else {
+          interimTranscript += transcript;
+        }
+      }
+      
+      // Show interim results in input field
+      if (interimTranscript) {
+        input.value = interimTranscript;
+      }
+      
+      // Process final transcript
+      if (finalTranscript && !hasProcessedSpeech) {
+        hasProcessedSpeech = true;
+        input.value = finalTranscript.trim();
+        
+        // Auto-submit after a longer delay to prevent multiple submissions
+        setTimeout(() => {
+          if (input.value.trim() && !isRecording) {
+            form.dispatchEvent(new Event('submit'));
+          }
+        }, 1500);
+      }
+    };
+    
+    recognition.onerror = function(event) {
+      console.error('Speech recognition error:', event.error);
+      isRecording = false;
+      hasProcessedSpeech = false;
+      micBtn.classList.remove('recording');
+      micBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>';
+      
+      // Clear timeout
+      if (speechTimeout) {
+        clearTimeout(speechTimeout);
+        speechTimeout = null;
+      }
+      
+      // Show user-friendly error message
+      let errorMsg = 'Sorry, there was an error with speech recognition.';
+      if (event.error === 'no-speech') {
+        errorMsg = 'No speech detected. Please try again.';
+      } else if (event.error === 'not-allowed') {
+        errorMsg = 'Microphone access denied. Please allow microphone access.';
+      } else if (event.error === 'network') {
+        errorMsg = 'Network error. Please check your connection.';
+      }
+      
+      // Temporarily show error in input field
+      const originalPlaceholder = input.placeholder;
+      input.placeholder = errorMsg;
+      input.style.color = '#ef4444';
+      setTimeout(() => {
+        input.placeholder = originalPlaceholder;
+        input.style.color = '';
+      }, 3000);
+    };
+    
+    recognition.onend = function() {
+      isRecording = false;
+      micBtn.classList.remove('recording');
+      micBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>';
+      console.log('Speech recognition ended');
+      
+      // Clear timeout
+      if (speechTimeout) {
+        clearTimeout(speechTimeout);
+        speechTimeout = null;
+      }
+      
+      // If we have text and haven't processed it yet, submit it
+      if (input.value.trim() && !hasProcessedSpeech) {
+        hasProcessedSpeech = true;
+        setTimeout(() => {
+          if (input.value.trim()) {
+            form.dispatchEvent(new Event('submit'));
+          }
+        }, 500);
+      }
+    };
+  } else {
+    // Hide mic button if speech recognition is not supported
+    if (micBtn) {
+      micBtn.style.display = 'none';
+    }
+  }
+}
+
+// Push-to-talk functionality
+if (micBtn) {
+  // Mouse events for desktop
+  micBtn.addEventListener('mousedown', function() {
+    if (!recognition) {
+      initSpeechRecognition();
+    }
+    
+    if (!isRecording) {
+      try {
+        hasProcessedSpeech = false;
+        recognition.start();
+      } catch (error) {
+        console.error('Error starting speech recognition:', error);
+        micBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>';
+        micBtn.classList.remove('recording');
+      }
+    }
+  });
+  
+  micBtn.addEventListener('mouseup', function() {
+    if (isRecording) {
+      recognition.stop();
+    }
+  });
+  
+  micBtn.addEventListener('mouseleave', function() {
+    if (isRecording) {
+      recognition.stop();
+    }
+  });
+  
+  // Touch events for mobile
+  micBtn.addEventListener('touchstart', function(e) {
+    e.preventDefault();
+    if (!recognition) {
+      initSpeechRecognition();
+    }
+    
+    if (!isRecording) {
+      try {
+        hasProcessedSpeech = false;
+        recognition.start();
+      } catch (error) {
+        console.error('Error starting speech recognition:', error);
+        micBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>';
+        micBtn.classList.remove('recording');
+      }
+    }
+  });
+  
+  micBtn.addEventListener('touchend', function(e) {
+    e.preventDefault();
+    if (isRecording) {
+      recognition.stop();
+    }
+  });
+  
+  // Click as fallback
+  micBtn.addEventListener('click', function(e) {
+    e.preventDefault();
+    // This will be handled by mousedown/mouseup
+  });
+}
+
+// Initialize speech recognition on page load
+initSpeechRecognition();
+
+console.log('Functions defined');
+</script>
+</body>
+</html>
+""")
+
+# ------------- Diagnostics -------------
+@app.get("/diag")
+def diag():
+    return {
+        "use_llm": USE_LLM, 
+        "has_key": bool(OPENAI_API_KEY), 
+        "model": GPT_MODEL, 
+        "branches": list(BRANCHES.keys()),
+        "current_date": str(today()),
+        "current_datetime": datetime.now().isoformat(),
+        "timezone": str(datetime.now().astimezone().tzinfo)
+    }
+
+@app.get("/availability/{branch_id}/{doctor_id}")
+def get_doctor_availability(branch_id: str, doctor_id: str, days: int = 7):
+    """Get availability for a specific doctor over the next N days"""
+    if branch_id not in BRANCHES or doctor_id not in DOCTORS:
+        return {"error": "Invalid branch or doctor ID"}
+    
+    availability = []
+    current_date = today()
+    
+    for i in range(days):
+        check_date = current_date + timedelta(days=i)
+        date_str = str(check_date)
+        key = f"{branch_id}|{doctor_id}|{date_str}"
+        
+        if key in AVAIL:
+            times = AVAIL[key]
+            # Filter out past times for today
+            if date_str == str(today()):
+                current_time = now().time()
+                future_times = []
+                for time_str in times:
+                    try:
+                        slot_time = datetime.strptime(time_str, "%H:%M").time()
+                        if slot_time > current_time:
+                            future_times.append(time_str)
+                    except:
+                        future_times.append(time_str)
+                times = future_times
+            
+            if times:  # Only include dates with available times
+                availability.append({
+                    "date": date_str,
+                    "times": times,
+                    "day_name": check_date.strftime("%A")
+                })
+    
+    return {
+        "branch": BRANCHES[branch_id]["name"],
+        "doctor": DOCTORS[doctor_id]["name"],
+        "specialty": DOCTORS[doctor_id]["specialty"],
+        "availability": availability
+    }
+
+# ------------- Chat orchestration -------------
+@app.post("/chat")
+def chat(session_id: str = Form(...), text: str = Form(...)):
+    s = get_session(session_id)
+    user = text.strip()
+    is_first_turn = s.get("first_turn", False)
+    if is_first_turn:
+        s["first_turn"] = False
+
+    # Emergency takes precedence
+    if emergency_detect(user):
+        facts = ("If you’re experiencing severe pain, bleeding, swelling, or dental trauma, "
+                 "please seek urgent care or go to the nearest ER. We can create a callback ticket to follow up.")
+        return JSONResponse({"reply": llm_answer(user, s, facts=facts)})
+
+    # Multi-turn states (booking flow)
+    if s["stage"] == "booking_branch":
+        bid = branch_by_name_or_state(user) or s["pending"].get("branch_id","")
+        if not bid: return JSONResponse({"reply": llm_answer(user, s, hint="Ask which branch or city works (e.g., Midtown, SoMa, Brickell).")})
+        s["pending"]["branch_id"] = bid
+        
+        # Check if we already have a service selected (from service_info flow)
+        if s["pending"].get("service"):
+            # Service already selected, proceed to doctor selection
+            svc = s["pending"]["service"]
+            eligible = doctors_for_service(svc, bid)
+            if not eligible:
+                return JSONResponse({"reply": llm_answer(user, s, facts="No eligible doctors at that branch.", hint="Offer another branch or waitlist.")})
+            s["pending"]["eligible_doctors"] = eligible
+            s["stage"] = "booking_doctor"
+            facts = "Available doctors: " + ", ".join(DOCTORS[d]["name"] for d in eligible)
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Ask which doctor they prefer (or 'no preference').")})
+        else:
+            # No service selected yet, ask for service
+            s["stage"] = "booking_service"
+            facts = f"Great. Available services include: {', '.join(SERVICES[k]['label'] for k in SERVICES)}."
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Ask which treatment they need.")})
+
+    if s["stage"] == "booking_service":
+        # try to map to a known service key
+        t = user.lower()
+        svc = ""
+        for k,v in SERVICES.items():
+            if k in t or v["label"].lower() in t:
+                svc = k; break
+        if not svc: return JSONResponse({"reply": llm_answer(user, s, hint="Ask which treatment (e.g., cleaning, whitening, Invisalign).")})
+        s["pending"]["service"] = svc
+        # doctor if specified; else ask or pick eligible list
+        bid = s["pending"]["branch_id"]
+        eligible = doctors_for_service(svc, bid)
+        if not eligible:
+            return JSONResponse({"reply": llm_answer(user, s, facts="No eligible doctors at that branch.", hint="Offer another nearby branch or waitlist ticket.")})
+        s["pending"]["eligible_doctors"] = eligible
+        s["stage"] = "booking_doctor"
+        facts = "Available doctors: " + ", ".join(DOCTORS[d]["name"] for d in eligible)
+        return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Ask which doctor they prefer (or 'no preference').")})
+
+    if s["stage"] == "booking_doctor":
+        # Safety check: ensure eligible_doctors exists
+        if "eligible_doctors" not in s["pending"]:
+            # Recalculate eligible doctors if missing
+            svc = s["pending"].get("service")
+            bid = s["pending"].get("branch_id")
+            if svc and bid:
+                eligible = doctors_for_service(svc, bid)
+                if not eligible:
+                    return JSONResponse({"reply": llm_answer(user, s, facts="No eligible doctors at that branch.", hint="Offer another nearby branch or waitlist ticket.")})
+                s["pending"]["eligible_doctors"] = eligible
+            else:
+                return JSONResponse({"reply": llm_answer(user, s, hint="Let's start over with booking. Which branch and service do you need?")})
+        
+        pref = user.lower().strip()
+        chosen = None
+        if pref in ["no preference","any","either","no pref"]:
+            chosen = s["pending"]["eligible_doctors"][0]
+        else:
+            # try to match by last name or full
+            for d in s["pending"]["eligible_doctors"]:
+                if DOCTORS[d]["name"].lower().split()[-1] in pref or DOCTORS[d]["name"].lower() in pref:
+                    chosen = d; break
+        if not chosen:
+            return JSONResponse({"reply": llm_answer(user, s, hint="If no preference, say 'no preference'; else name a doctor (e.g., Dr. Parker).")})
+        s["pending"]["doctor_id"] = chosen
+        # Ask patient status if unknown
+        if not s["profile"].get("patient_status"):
+            s["stage"] = "booking_patient_status"
+            return JSONResponse({"reply": llm_answer(user, s, hint="Ask if they are a new or returning patient (one line).")})
+        s["stage"] = "booking_date"
+        return JSONResponse({"reply": llm_answer(user, s, hint="Ask for a date (YYYY-MM-DD). Only future dates are accepted.")})
+
+    if s["stage"] == "booking_patient_status":
+        t = user.lower()
+        if "new" in t:
+            s["profile"]["patient_status"] = "new"
+        elif "return" in t or "existing" in t:
+            s["profile"]["patient_status"] = "returning"
+        else:
+            return JSONResponse({"reply": llm_answer(user, s, hint="Please let me know if you’re a new or returning patient.")})
+        # After capturing patient status, proceed to date
+        s["stage"] = "booking_date"
+        return JSONResponse({"reply": llm_answer(user, s, hint="Thanks! What date works for you? (YYYY-MM-DD, future dates only)")})
+
+    if s["stage"] == "booking_date":
+        d = parse_date(user)
+        if not d:
+            return JSONResponse({"reply": llm_answer(user, s, facts=f"I couldn't understand the date '{user}'. Please try formats like 'October 10', '10/15/2024', or '2024-10-15'.", hint="Ask for a date in a clear format.")})
+        if not within_rules(d):
+            return JSONResponse({"reply": llm_answer(user, s, facts=f"We can only book future dates. Today is {today()}, so '{user}' is not available.", hint="Ask for a future date.")})
+        s["pending"]["date"] = d
+        bid, doc = s["pending"]["branch_id"], s["pending"]["doctor_id"]
+        ss = slots(bid, doc, d)
+        if not ss:
+            nxt = nearest_slot_for(bid, doc, d)
+            if nxt:
+                return JSONResponse({"reply": llm_answer(
+                    user, s,
+                    facts=f"No slots on {d}. Nearest option: {nxt['date']} at {nxt['time']}.",
+                    hint="Offer to book that time or pick another date."
+                )})
+            return JSONResponse({"reply": llm_answer(user, s, facts="No slots found soon.", hint="Offer waitlist ticket.")})
+        s["stage"] = "booking_time"
+        return JSONResponse({"reply": llm_answer(user, s, facts=f"Available times on {d} with {DOCTORS[doc]['name']}: {', '.join(ss)}", hint="Ask the user to pick a time (HH:MM).")})
+
+    if s["stage"] == "booking_time":
+        t = parse_time(user)
+        d = s["pending"].get("date")
+        bid, doc = s["pending"]["branch_id"], s["pending"]["doctor_id"]
+        if not t or t not in slots(bid, doc, d):
+            return JSONResponse({"reply": llm_answer(user, s, facts=f"Available times on {d} with {DOCTORS[doc]['name']}: {', '.join(slots(bid, doc, d))}", hint="Ask to choose one of the listed times.")})
+        s["pending"]["time"] = t
+        # Check if we have profile info from NLU or previous collection
+        if s["profile"].get("name") and s["profile"].get("phone"):
+            # We have the info, proceed with booking
+            name, phone = s["profile"]["name"], s["profile"]["phone"]
+        else:
+            # Still need to collect
+            s["stage"] = "booking_identity"
+            return JSONResponse({"reply": llm_answer(user, s, hint="Perfect! To complete your booking, I'll need your name and phone number. (e.g., Jane Doe, 555-0101)")})
+
+    if s["stage"] == "booking_identity":
+        parts = [p.strip() for p in user.split(",")]
+        if len(parts) < 2:
+            return JSONResponse({"reply": llm_answer(user, s, hint="Format: Name, Phone (e.g., Jane Doe, 555-0101).")})
+        name, phone = parts[0], parts[1]
+        s["profile"]["name"] = s["profile"]["name"] or name
+        s["profile"]["phone"] = s["profile"]["phone"] or phone
+        bid, doc, d, t = s["pending"]["branch_id"], s["pending"]["doctor_id"], s["pending"]["date"], s["pending"]["time"]
+        # consume slot
+        key = f"{bid}|{doc}|{d}"
+        AVAIL[key].remove(t)
+        booking_id = str(uuid.uuid4())[:8]
+        BOOKINGS[booking_id] = {"id": booking_id, "branch_id": bid, "doctor_id": doc, "service": s["pending"]["service"],
+                                "date": d, "time": t, "name": name, "phone": phone, "created_at": datetime.utcnow().isoformat()}
+        save_bookings()
+        
+        # Save booking details to profile for future reference
+        s["profile"]["last_booking"] = {
+            "id": booking_id,
+            "branch_id": bid,
+            "doctor_id": doc,
+            "service": s["pending"]["service"],
+            "date": d,
+            "time": t
+        }
+        
+        # Update preferences based on this booking
+        if not s["profile"].get("preferred_branch"):
+            s["profile"]["preferred_branch"] = BRANCHES[bid]["name"]
+        if not s["profile"].get("preferred_doctor"):
+            s["profile"]["preferred_doctor"] = DOCTORS[doc]["name"]
+        
+        # reset
+        s["stage"] = "idle"; s["pending"] = {}
+        ps = s["profile"].get("patient_status") or "patient"
+        facts = f"""Appointment Confirmed! ✅
+📅 Service: {SERVICES[BOOKINGS[booking_id]['service']]['label']}
+👨‍⚕️ Doctor: {DOCTORS[doc]['name']}
+📅 Date: {d}
+🕒 Time: {t}
+📍 Location: {BRANCHES[bid]['name']}
+👤 Patient Type: {ps}
+🔖 Reference: {booking_id}"""
+        return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Offer help with rescheduling or directions/parking.")})
+
+    # Reschedule/cancel states
+    if s["stage"] == "reschedule_lookup":
+        txt = user.strip()
+        rec = None
+        print(f"DEBUG: Reschedule lookup - User input: '{txt}', Profile name: {s['profile'].get('name', 'None')}, Profile phone: {s['profile'].get('phone', 'None')}")
+        
+        # 1) Try booking reference directly
+        if re.fullmatch(r"[A-Za-z0-9]{8}", txt):
+            rec = BOOKINGS.get(txt)
+            if rec:
+                s["pending"]["res_id"] = rec["id"]
+                print(f"DEBUG: Found booking by reference: {rec['id']}")
+        # 2) Try "Name, Phone" format
+        if not rec and ("," in txt):
+            parts = [p.strip() for p in txt.split(",")]
+            if len(parts) >= 2:
+                name, phone = parts[0], parts[1]
+                print(f"DEBUG: Parsed name/phone from input: '{name}', '{phone}'")
+                # Also store this in profile for future use
+                s["profile"]["name"] = s["profile"]["name"] or name
+                s["profile"]["phone"] = s["profile"]["phone"] or phone
+                for b in BOOKINGS.values():
+                    if b["name"].lower() == name.lower() and b["phone"] == phone:
+                        rec = b
+                        s["pending"]["res_id"] = b["id"]
+                        print(f"DEBUG: Found booking by parsed name/phone: {b['id']}")
+                        break
+        # 3) Try using existing profile info if available
+        if not rec and s["profile"].get("name") and s["profile"].get("phone"):
+            print(f"DEBUG: Using profile data to find booking")
+            for b in BOOKINGS.values():
+                if b["name"].lower() == s["profile"]["name"].lower() and b["phone"] == s["profile"]["phone"]:
+                    rec = b
+                    s["pending"]["res_id"] = b["id"]
+                    print(f"DEBUG: Found booking by profile data: {b['id']}")
+                    break
+        if not rec:
+            print("DEBUG: No booking found, asking for more info")
+            return JSONResponse({"reply": llm_answer(user, s, hint="Please share your booking reference (8 chars) or your 'Name, Phone' to find your booking.")})
+        s["stage"] = "reschedule_date"
+        return JSONResponse({"reply": llm_answer(user, s, facts=f"Found your booking on {rec['date']} {rec['time']} with {DOCTORS[rec['doctor_id']]['name']}.", hint="Share a new date (YYYY-MM-DD).")})
+
+    if s["stage"] == "reschedule_date":
+        d = parse_date(user)
+        if not d:
+            return JSONResponse({"reply": llm_answer(user, s, facts=f"I couldn't understand the date '{user}'. Please try formats like 'October 10', '10/15/2024', or '2024-10-15'.", hint="Ask for a date in a clear format.")})
+        if not within_rules(d):
+            return JSONResponse({"reply": llm_answer(user, s, facts=f"We can only reschedule to future dates. Today is {today()}, so '{user}' is not available.", hint="Ask for a future date.")})
+        rid = s["pending"]["res_id"]; rec = BOOKINGS[rid]
+        bid, doc = rec["branch_id"], rec["doctor_id"]
+        ss = slots(bid, doc, d)
+        if not ss:
+            nxt = nearest_slot_for(bid, doc, d)
+            if nxt:
+                return JSONResponse({"reply": llm_answer(user, s, facts=f"No slots on {d}. Nearest: {nxt['date']} at {nxt['time']}.", hint="Offer to take that slot.")})
+            return JSONResponse({"reply": llm_answer(user, s, facts="No upcoming slots.", hint="Offer waitlist ticket.")})
+        s["pending"]["new_date"] = d
+        s["stage"] = "reschedule_time"
+        return JSONResponse({"reply": llm_answer(user, s, facts=f"Available times on {d}: {', '.join(ss)}", hint="Which time works?")})
+
+    if s["stage"] == "reschedule_time":
+        t = parse_time(user)
+        rid = s["pending"]["res_id"]; rec = BOOKINGS[rid]
+        bid, doc, d_old, t_old = rec["branch_id"], rec["doctor_id"], rec["date"], rec["time"]
+        d_new = s["pending"]["new_date"]
+        if not t or t not in slots(bid, doc, d_new):
+            return JSONResponse({"reply": llm_answer(user, s, facts=f"Times on {d_new}: {', '.join(slots(bid, doc, d_new))}", hint="Pick one listed time.")})
+        # free old, take new
+        AVAIL.setdefault(f"{bid}|{doc}|{d_old}", [])
+        if t_old not in AVAIL[f"{bid}|{doc}|{d_old}"]:
+            AVAIL[f"{bid}|{doc}|{d_old}"].append(t_old)
+        AVAIL[f"{bid}|{doc}|{d_new}"].remove(t)
+        rec["date"], rec["time"] = d_new, t
+        save_bookings()
+        s["stage"] = "idle"; s["pending"] = {}
+        facts = f"""Appointment Rescheduled! ✅
+📅 Service: {SERVICES[rec['service']]['label']}
+👨‍⚕️ Doctor: {DOCTORS[doc]['name']}
+📅 New Date: {d_new}
+🕒 New Time: {t}
+📍 Location: {BRANCHES[bid]['name']}
+🔖 Reference: {rid}"""
+        return JSONResponse({"reply": llm_answer(user, s, facts=facts)})
+
+    if s["stage"] == "cancel_lookup":
+        rid = user.strip()
+        rec = BOOKINGS.get(rid)
+        if not rec:
+            return JSONResponse({"reply": llm_answer(user, s, hint="Please provide your booking reference (8 characters).")})
+        # free the slot back
+        AVAIL.setdefault(f"{rec['branch_id']}|{rec['doctor_id']}|{rec['date']}", [])
+        if rec["time"] not in AVAIL[f"{rec['branch_id']}|{rec['doctor_id']}|{rec['date']}"]:
+            AVAIL[f"{rec['branch_id']}|{rec['doctor_id']}|{rec['date']}"].append(rec["time"])
+        del BOOKINGS[rid]
+        save_bookings()
+        s["stage"] = "idle"
+        return JSONResponse({"reply": llm_answer(user, s, facts="Your appointment has been cancelled. Would you like to rebook or join the waitlist?")})
+
+    # ---------------- New turn: NLU route ----------------
+    nlu = llm_nlu(user, s)
+    intent = nlu.get("intent", "smalltalk")
+
+    # hydrate pending
+    for k in ["branch_id","doctor_id","service","date","time","name","phone"]:
+        if nlu.get(k): s["pending"][k] = nlu[k]
+    
+    # hydrate profile (persistent across session)
+    if nlu.get("patient_status"):
+        s["profile"]["patient_status"] = nlu["patient_status"]
+    if nlu.get("name"):
+        s["profile"]["name"] = s["profile"]["name"] or nlu["name"]
+    if nlu.get("phone"):
+        s["profile"]["phone"] = s["profile"]["phone"] or nlu["phone"]
+    if nlu.get("email"):
+        s["profile"]["email"] = s["profile"]["email"] or nlu["email"]
+    if nlu.get("preferred_branch"):
+        s["profile"]["preferred_branch"] = s["profile"]["preferred_branch"] or nlu["preferred_branch"]
+    if nlu.get("preferred_doctor"):
+        s["profile"]["preferred_doctor"] = s["profile"]["preferred_doctor"] or nlu["preferred_doctor"]
+    
+    # Debug: Print profile status
+    print(f"DEBUG: Profile data - Name: {s['profile'].get('name', 'None')}, Phone: {s['profile'].get('phone', 'None')}")
+
+    # Greeter - skip server-side greeting since JavaScript handles initial greeting
+    if intent == "greeting":
+        # Just acknowledge the greeting without re-introducing
+        return JSONResponse({"reply": llm_answer(user, s, hint="DO NOT introduce yourself. Just acknowledge their greeting and ask how you can help. You are already introduced.")})
+
+    # Location / parking / directions
+    if intent in ["location_info","parking_info","directions"]:
+        bid = nlu.get("branch_id") or s["pending"].get("branch_id")
+        if not bid:
+            # Show states first, then cities if they ask for more detail
+            user_lower = user.lower()
+            if any(word in user_lower for word in ["cities", "addresses", "full", "complete", "detailed", "all locations"]):
+                # They want detailed info
+                branch_list = []
+                for i, b in enumerate(BRANCHES, 1):
+                    branch_info = BRANCHES[b]
+                    branch_list.append(f"{i}. {branch_info['name']} ({branch_info['city']}, {branch_info['state']})")
+                facts = f"""We have locations in several cities:
+
+{chr(10).join(branch_list)}
+
+Which one's closest to you?"""
+                return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Respond naturally and warmly. Present the numbered list with each item on a separate line. Ask which one's closest to them in a friendly, conversational way.")})
+            else:
+                # Show states first with full names
+                state_codes = list(set(BRANCHES[b]["state"] for b in BRANCHES))
+                state_name_map = {
+                    "NY": "New York",
+                    "CA": "California", 
+                    "TX": "Texas",
+                    "FL": "Florida",
+                    "IL": "Illinois"
+                }
+                full_state_names = [state_name_map.get(code, code) for code in state_codes]
+                facts = f"""We have locations in {', '.join(full_state_names)}.
+
+Would you like to see the specific cities and addresses, or are you looking for a particular state?"""
+                return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Present the states and ask what level of detail they need. Sound helpful and friendly.")})
+        b = BRANCHES[bid]
+        if intent == "location_info":
+            # Check if they want specific details or just general info
+            user_lower = user.lower()
+            if any(word in user_lower for word in ["address", "exact", "full", "complete", "detailed", "directions", "parking", "hours"]):
+                # They want detailed info
+                facts = f"""{b['name']}
+
+📍 Address: {b['address']}
+
+🚗 Parking: {b['parking']}
+
+🚇 How to reach: {b['how_to_reach']}
+
+🕒 Hours: {', '.join([f"{day.title()}: {hours}" for day, hours in b['hours'].items()])}"""
+                return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Present the detailed clinic information naturally and warmly while preserving the exact formatting with emojis and line breaks. Sound like a helpful friend sharing information.")})
+            else:
+                # They want basic info first
+                facts = f"""We have locations in {b['state']}:
+
+📍 {b['name']} in {b['city']}, {b['state']}
+
+Would you like the full address, parking info, or directions to this location?"""
+                return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Present the basic location info and ask what specific details they need. Sound helpful and friendly.")})
+        elif intent == "parking_info":
+            facts = f"""Parking Information for {b['name']}
+
+🚗 {b['parking']}"""
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Present the parking information naturally and warmly while preserving the exact formatting. Sound like a helpful friend sharing parking tips.")})
+        else:
+            facts = f"""Directions to {b['name']}
+
+🚇 Public Transit: {b['how_to_reach']}
+
+📍 Address: {b['address']}"""
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Present the directions naturally and warmly while preserving the exact formatting. Sound like a helpful friend giving directions.")})
+
+    # Doctor info
+    if intent == "doctor_info":
+        did = nlu.get("doctor_id")
+        if not did:
+            # list by branch if selected
+            bid = nlu.get("branch_id") or s["pending"].get("branch_id")
+            choices = [d for d in DOCTORS if (not bid or bid in DOCTORS[d]["branches"])]
+            facts = "Our doctors: " + ", ".join(DOCTORS[d]["name"] for d in choices)
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Ask which doctor the user had in mind.")})
+        
+        # STRICT VALIDATION: Only use doctors that exist in our system
+        if did not in DOCTORS:
+            # Try to find a similar doctor name
+            suggested_doctor = validate_doctor_exists(did)
+            if suggested_doctor:
+                facts = f"I don't have {did} in our system, but we do have {DOCTORS[suggested_doctor]['name']}. Would you like information about them?"
+            else:
+                available_doctors = ", ".join(DOCTORS[d]["name"] for d in DOCTORS)
+                facts = f"I don't have {did} in our system. Our available doctors are: {available_doctors}. Which one would you like to know about?"
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts)})
+        
+        d = DOCTORS[did]
+        # Check if they want detailed info or just basic info
+        user_lower = user.lower()
+        if any(word in user_lower for word in ["education", "experience", "treatments", "specialty", "full", "complete", "detailed", "all"]):
+            # They want detailed info
+            facts = (f"{d['name']} — {d['specialty']}. {d['years_experience']} years' experience. "
+                     f"Education: {d['education']}. Treatments: " + ", ".join(SERVICES[t]['label'] for t in d["treatments"]))
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts)})
+        else:
+            # They want basic info first
+            facts = f"{d['name']} specializes in {d['specialty']} with {d['years_experience']} years of experience. Would you like to know about their education, specific treatments, or availability?"
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Present basic doctor info and ask what specific details they need. Sound helpful and friendly.")})
+
+    # Service info or availability query
+    if intent in ["service_info","availability"]:
+        svc = nlu.get("service") or s["pending"].get("service")
+        if not svc:
+            # Check if they want detailed service list or just categories
+            user_lower = user.lower()
+            if any(word in user_lower for word in ["all", "complete", "full", "detailed", "list", "everything"]):
+                # They want detailed info
+                facts = "Services: " + ", ".join(SERVICES[k]["label"] for k in SERVICES)
+                return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Ask which treatment they're considering.")})
+            else:
+                # Show service categories first
+                categories = ["Preventive Care", "Restorative Dentistry", "Cosmetic Dentistry", "Specialized Treatments"]
+                facts = f"""We offer services in these main categories:
+
+{', '.join(categories)}
+
+Would you like to see all specific services, or are you looking for something particular?"""
+                return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Present service categories and ask what level of detail they need. Sound helpful and friendly.")})
+        
+        # STRICT VALIDATION: Only use services that exist in our system
+        if svc not in SERVICES:
+            # Try to find a similar service
+            suggested_service = validate_service_exists(svc)
+            if suggested_service:
+                facts = f"I don't have '{svc}' in our system, but we do offer {SERVICES[suggested_service]['label']}. Would you like information about that?"
+            else:
+                available_services = ", ".join(SERVICES[k]["label"] for k in SERVICES)
+                facts = f"I don't have '{svc}' in our system. Our available services are: {available_services}. Which one would you like to know about?"
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts)})
+        
+        # Store the service in pending
+        s["pending"]["service"] = svc
+        
+        bid = nlu.get("branch_id") or s["pending"].get("branch_id")
+        if not bid:
+            # No location specified, ask for preferred location first
+            s["stage"] = "booking_branch"
+            # Format branch list in a clean, organized way
+            branch_list = []
+            for i, b in enumerate(BRANCHES, 1):
+                branch_info = BRANCHES[b]
+                branch_list.append(f"{i}. {branch_info['name']} ({branch_info['city']}, {branch_info['state']})")
+            facts = f"""Great choice! We offer {SERVICES[svc]['label']} at several locations:
+
+{chr(10).join(branch_list)}
+
+Let me know if you'd like to book an appointment or if you have any other questions!"""
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Respond naturally and warmly. Present the numbered list with each item on a separate line. Let them know about the service and ask if they'd like to book or have other questions. Don't be pushy.")})
+        
+        eligible = doctors_for_service(svc, bid)
+        if not eligible:
+            return JSONResponse({"reply": llm_answer(user, s, facts="No eligible doctors at that branch.", hint="Offer another branch or waitlist.")})
+        # show first doctor's nearest slot as a teaser
+        did = eligible[0]
+        today_s = str(today())
+        nxt = nearest_slot_for(bid, did, today_s)
+        label = SERVICES[svc]["label"]
+        docname = DOCTORS[did]["name"]
+        bname = BRANCHES[bid]["name"]
+        if nxt:
+            facts = f"{label} — soonest with {docname} at {bname}: {nxt['date']} {nxt['time']}."
+        else:
+            facts = f"{label} — no near-term openings; we can place you on the waitlist."
+        return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Let them know the availability and ask if there's anything else you can help with. Don't push for booking unless they express interest.")})
+
+    # "My bookings" by phone (and optional name)
+    if intent == "my_bookings":
+        phone = nlu.get("phone") or s["profile"].get("phone")
+        name = nlu.get("name") or s["profile"].get("name")
+        if not phone:
+            return JSONResponse({"reply": llm_answer(user, s, hint="Sure—what phone number did you use for the booking?")})
+        matches = [b for b in BOOKINGS.values() if b["phone"] == phone and (not name or b["name"].lower() == name.lower())]
+        if not matches:
+            return JSONResponse({"reply": llm_answer(user, s, facts="I couldn't find any bookings with that phone.", hint="Would you like to book or join the waitlist?")})
+        # Format bookings in a clean, organized way
+        booking_list = []
+        for i, m in enumerate(matches[:3], 1):  # Show up to 3 bookings
+            booking_list.append(f"""{i}. {m['date']} at {m['time']}
+   👨‍⚕️ {DOCTORS[m['doctor_id']]['name']}
+   📍 {BRANCHES[m['branch_id']]['name']}
+   🔖 Ref: {m['id']}""")
+        
+        facts = f"""Here are your upcoming appointments:
+
+{chr(10).join(booking_list)}
+
+Need to make any changes? Just let me know which one!"""
+        # Use LLM to make it conversational while preserving formatting
+        return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Respond naturally and warmly. Present the numbered list with each item on a separate line. Ask if they need to make any changes in a friendly, conversational way.")})
+
+    # Book
+    if intent == "book":
+        # Check if branch_id is provided in current message or already in pending
+        bid = nlu.get("branch_id") or s["pending"].get("branch_id")
+        
+        # STRICT VALIDATION: Only use branches that exist in our system
+        if bid and bid not in BRANCHES:
+            suggested_branch = validate_branch_exists(bid)
+            if suggested_branch:
+                facts = f"I don't have '{bid}' in our system, but we do have {BRANCHES[suggested_branch]['name']}. Would you like to book there?"
+            else:
+                available_branches = ", ".join(BRANCHES[b]["name"] for b in BRANCHES)
+                facts = f"I don't have '{bid}' in our system. Our available locations are: {available_branches}. Which one would you like to book at?"
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts)})
+        
+        if not bid:
+            # Check if user has a preferred branch
+            if s["profile"].get("preferred_branch"):
+                preferred_bid = branch_by_name_or_state(s["profile"]["preferred_branch"])
+                if preferred_bid:
+                    s["pending"]["branch_id"] = preferred_bid
+                    facts = f"Using your preferred location: {BRANCHES[preferred_bid]['name']}."
+                    return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Ask which service they need.")})
+            
+            s["stage"] = "booking_branch"
+            # Format branch list in a clean, organized way
+            branch_list = []
+            for i, b in enumerate(BRANCHES, 1):
+                branch_info = BRANCHES[b]
+                branch_list.append(f"{i}. {branch_info['name']} ({branch_info['city']}, {branch_info['state']})")
+            facts = f"""Perfect! Here are our locations:
+
+{chr(10).join(branch_list)}
+
+Which one works best for you?"""
+            # Use LLM to make it conversational while preserving formatting
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Respond naturally and warmly. Present the numbered list with each item on a separate line. Ask which one works best for them in a friendly, conversational way.")})
+        
+        # Store the branch_id in pending
+        s["pending"]["branch_id"] = bid
+        
+        # Check if service is provided in current message or already in pending
+        svc = nlu.get("service") or s["pending"].get("service")
+        if not svc:
+            s["stage"] = "booking_service"
+            # Format services in a clean, organized way
+            service_list = []
+            for i, (k, service) in enumerate(SERVICES.items(), 1):
+                service_list.append(f"{i}. {service['label']}")
+            facts = f"""I'd be happy to help you with any of these services:
+
+{chr(10).join(service_list)}
+
+What brings you in today?"""
+            # Use LLM to make it conversational while preserving formatting
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Respond naturally and warmly. Present the numbered list with each item on a separate line. Ask what brings them in today in a friendly, conversational way.")})
+        
+        # STRICT VALIDATION: Only use services that exist in our system
+        if svc not in SERVICES:
+            suggested_service = validate_service_exists(svc)
+            if suggested_service:
+                facts = f"I don't have '{svc}' in our system, but we do offer {SERVICES[suggested_service]['label']}. Would you like to book that instead?"
+            else:
+                available_services = ", ".join(SERVICES[k]["label"] for k in SERVICES)
+                facts = f"I don't have '{svc}' in our system. Our available services are: {available_services}. Which one would you like to book?"
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts)})
+        
+        # Store the service in pending
+        s["pending"]["service"] = svc
+        
+        # Check if doctor_id is provided in current message or already in pending
+        doc_id = nlu.get("doctor_id") or s["pending"].get("doctor_id")
+        if not doc_id:
+            s["stage"] = "booking_doctor"
+            eligible = doctors_for_service(svc, bid)
+            if not eligible:
+                return JSONResponse({"reply": llm_answer(user, s, facts="No eligible doctors at that branch.", hint="Offer another branch or waitlist.")})
+            
+            # Check if user has a preferred doctor
+            if s["profile"].get("preferred_doctor"):
+                for doc_id in eligible:
+                    if s["profile"]["preferred_doctor"].lower() in DOCTORS[doc_id]["name"].lower():
+                        s["pending"]["doctor_id"] = doc_id
+                        facts = f"Using your preferred doctor: {DOCTORS[doc_id]['name']}."
+                        return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Ask for patient status or date.")})
+            
+            facts = "Available doctors: " + ", ".join(DOCTORS[d]["name"] for d in eligible)
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts, hint="Ask which doctor they prefer (or 'no preference').")})
+        
+        # STRICT VALIDATION: Only use doctors that exist in our system
+        if doc_id not in DOCTORS:
+            suggested_doctor = validate_doctor_exists(doc_id)
+            if suggested_doctor:
+                facts = f"I don't have {doc_id} in our system, but we do have {DOCTORS[suggested_doctor]['name']}. Would you like to book with them?"
+            else:
+                available_doctors = ", ".join(DOCTORS[d]["name"] for d in DOCTORS)
+                facts = f"I don't have {doc_id} in our system. Our available doctors are: {available_doctors}. Which one would you like to book with?"
+            return JSONResponse({"reply": llm_answer(user, s, facts=facts)})
+        
+        # Store the doctor_id in pending
+        s["pending"]["doctor_id"] = doc_id
+        if "date" not in s["pending"]:
+            s["stage"] = "booking_date"
+            return JSONResponse({"reply": llm_answer(user, s, hint="Ask for a date (YYYY-MM-DD).")})
+        if not within_rules(s["pending"]["date"]):
+            s["stage"] = "booking_date"
+            return JSONResponse({"reply": llm_answer(user, s, facts="Future dates only.", hint="Ask for a valid date.")})
+        if "time" not in s["pending"]:
+            bid, doc, d = s["pending"]["branch_id"], s["pending"]["doctor_id"], s["pending"]["date"]
+            ss = slots(bid, doc, d)
+            if not ss:
+                nxt = nearest_slot_for(bid, doc, d)
+                if nxt:
+                    return JSONResponse({"reply": llm_answer(user, s, facts=f"No slots on {d}. Nearest: {nxt['date']} {nxt['time']}.", hint="Offer to take that time.")})
+                return JSONResponse({"reply": llm_answer(user, s, facts="No slots found soon.", hint="Offer waitlist ticket.")})
+            s["stage"] = "booking_time"
+            return JSONResponse({"reply": llm_answer(user, s, facts=f"Times on {d}: {', '.join(ss)}", hint="Pick one listed time.")})
+        if "name" not in s["pending"] or "phone" not in s["pending"]:
+            s["stage"] = "booking_identity"
+            return JSONResponse({"reply": llm_answer(user, s, hint="Please share your name and phone in one line (e.g., Jane Doe, 555-0101).")})
+        # If they provided everything up front, jump straight to identity stage flow
+        s["stage"] = "booking_identity"
+        return JSONResponse({"reply": llm_answer(user, s, hint="Please confirm your name and phone (e.g., Jane Doe, 555-0101).")})
+
+    # Reschedule / Cancel
+    if intent == "reschedule":
+        print(f"DEBUG: Reschedule request - Profile name: {s['profile'].get('name', 'None')}, Profile phone: {s['profile'].get('phone', 'None')}")
+        # If we have profile info, try to find booking automatically
+        if s["profile"].get("name") and s["profile"].get("phone"):
+            print(f"DEBUG: Looking for booking with name: {s['profile']['name']}, phone: {s['profile']['phone']}")
+            for b in BOOKINGS.values():
+                print(f"DEBUG: Checking booking - name: {b['name']}, phone: {b['phone']}")
+                if b["name"].lower() == s["profile"]["name"].lower() and b["phone"] == s["profile"]["phone"]:
+                    print(f"DEBUG: Found matching booking: {b['id']}")
+                    s["pending"]["res_id"] = b["id"]
+                    s["stage"] = "reschedule_date"
+                    return JSONResponse({"reply": llm_answer(user, s, facts=f"Found your booking on {b['date']} {b['time']} with {DOCTORS[b['doctor_id']]['name']}.", hint="Share a new date (YYYY-MM-DD).")})
+        print("DEBUG: No profile data or no matching booking found, asking for lookup")
+        s["stage"] = "reschedule_lookup"
+        return JSONResponse({"reply": llm_answer(user, s, hint="Please share your booking reference (8 characters) or 'Name, Phone'.")})
+
+    if intent == "cancel":
+        # If we have profile info, try to find booking automatically
+        if s["profile"].get("name") and s["profile"].get("phone"):
+            for b in BOOKINGS.values():
+                if b["name"].lower() == s["profile"]["name"].lower() and b["phone"] == s["profile"]["phone"]:
+                    # free the slot back
+                    AVAIL.setdefault(f"{b['branch_id']}|{b['doctor_id']}|{b['date']}", [])
+                    if b["time"] not in AVAIL[f"{b['branch_id']}|{b['doctor_id']}|{b['date']}"]:
+                        AVAIL[f"{b['branch_id']}|{b['doctor_id']}|{b['date']}"].append(b["time"])
+                    del BOOKINGS[b["id"]]
+                    save_bookings()
+                    s["stage"] = "idle"
+                    return JSONResponse({"reply": llm_answer(user, s, facts="Your appointment has been cancelled. Would you like to rebook or join the waitlist?")})
+        s["stage"] = "cancel_lookup"
+        return JSONResponse({"reply": llm_answer(user, s, hint="Please share your booking reference (8 characters).")})
+
+    # Waitlist ticket
+    if intent == "waitlist":
+        ticket_id = str(uuid.uuid4())[:8]
+        facts = f"I’ve created a waitlist ticket (ref {ticket_id}). We’ll text/call when a slot opens."
+        return JSONResponse({"reply": llm_answer(user, s, facts=facts)})
+
+    # Smalltalk / fallback
+    return JSONResponse({"reply": llm_answer(user, s, hint="I can help with booking, rescheduling, locations, parking, or doctor info. Is there anything else I can help you with?")})

@@ -1,0 +1,14 @@
+greeting
+book
+reschedule
+cancel
+availability
+doctor_info
+service_info
+location_info
+parking_info
+directions
+waitlist
+my_bookings
+emergency
+smalltalk

@@ -1,0 +1,964 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>Bella Cosmetic Assistant</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <style>
+    :root {
+      --bg: #0a0a0a;
+      --card: #111111;
+      --card-hover: #1a1a1a;
+      --line: #2a2a2a;
+      --text: #ffffff;
+      --text-muted: #a0a0a0;
+      --accent: #6366f1;
+      --accent-hover: #4f46e5;
+      --accent-light: #8b5cf6;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --error: #ef4444;
+      --gradient-primary: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      --gradient-accent: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+      --gradient-card: linear-gradient(145deg, #1a1a1a 0%, #111111 100%);
+      --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+      --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+      --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+      --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+      --shadow-2xl: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+      --blur: blur(8px);
+    }
+    
+    * { 
+      box-sizing: border-box; 
+      margin: 0; 
+      padding: 0;
+    }
+    
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      line-height: 1.6;
+      position: relative;
+      overflow-x: hidden;
+    }
+    
+    body::before {
+      content: '';
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: 
+        linear-gradient(135deg, rgba(10, 10, 10, 0.85) 0%, rgba(26, 26, 26, 0.9) 100%),
+        url('https://images.unsplash.com/photo-1570172619644-dfd03ed5d881?ixlib=rb-4.0.3&ixid=M3wxMjA3fDB8MHxwaG90by1wYWdlfHx8fGVufDB8fHx8fA%3D%3D&auto=format&fit=crop&w=2070&q=80');
+      background-size: cover;
+      background-position: center;
+      background-attachment: fixed;
+      z-index: -1;
+    }
+    
+    body::after {
+      content: '';
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: 
+        radial-gradient(circle at 20% 80%, rgba(99, 102, 241, 0.1) 0%, transparent 50%),
+        radial-gradient(circle at 80% 20%, rgba(139, 92, 246, 0.1) 0%, transparent 50%),
+        radial-gradient(circle at 40% 40%, rgba(16, 185, 129, 0.05) 0%, transparent 50%);
+      z-index: -1;
+    }
+    
+    /* Ultra Modern Demo Page */
+    header {
+      padding: 32px 48px;
+      background: rgba(17, 17, 17, 0.8);
+      border-bottom: 1px solid rgba(42, 42, 42, 0.5);
+      font-weight: 700;
+      font-size: 1.75rem;
+      letter-spacing: -0.025em;
+      backdrop-filter: var(--blur);
+      position: relative;
+      overflow: hidden;
+      text-align: center;
+    }
+    
+    header::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: var(--gradient-accent);
+      opacity: 0.8;
+    }
+    
+    main {
+      padding: 80px 48px;
+      max-width: 1000px;
+      margin: 0 auto;
+      text-align: center;
+    }
+    
+    main p {
+      color: var(--text-muted);
+      font-size: 1.5rem;
+      margin-bottom: 48px;
+      font-weight: 400;
+      line-height: 1.8;
+      max-width: 600px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    
+    main strong {
+      color: var(--text);
+      font-weight: 600;
+      background: var(--gradient-accent);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    
+    /* Welcome message styling */
+    .welcome-message {
+      background: rgba(17, 17, 17, 0.6);
+      border: 1px solid rgba(42, 42, 42, 0.3);
+      border-radius: 24px;
+      padding: 40px;
+      margin: 40px auto;
+      max-width: 700px;
+      backdrop-filter: var(--blur);
+      box-shadow: var(--shadow-xl);
+    }
+    
+    .welcome-message h2 {
+      font-size: 2rem;
+      font-weight: 700;
+      margin-bottom: 20px;
+      background: var(--gradient-accent);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    
+    .welcome-message p {
+      font-size: 1.2rem;
+      color: var(--text-muted);
+      line-height: 1.7;
+      margin-bottom: 0;
+    }
+    
+    /* Ultra Modern Chat Launcher */
+    #xara-launcher {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      z-index: 9999;
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 20px;
+      height: 64px;
+      width: 64px;
+      cursor: pointer;
+      box-shadow: var(--shadow-2xl);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+      backdrop-filter: var(--blur);
+      pointer-events: auto !important;
+    }
+    
+    #xara-launcher::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: var(--gradient-accent);
+      opacity: 0;
+      transition: opacity 0.3s ease;
+      border-radius: 20px;
+    }
+    
+    #xara-launcher:hover {
+      transform: translateY(-2px) scale(1.05);
+      box-shadow: 0 32px 64px -12px rgba(0, 0, 0, 0.15);
+      border-color: var(--accent);
+    }
+    
+    #xara-launcher:hover::before {
+      opacity: 0.1;
+    }
+    
+    #xara-launcher img {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      position: relative;
+      z-index: 1;
+      transition: transform 0.3s ease;
+      background: #ffffff;
+      padding: 4px;
+    }
+    
+    #xara-launcher:hover img {
+      transform: scale(1.1);
+    }
+    
+    /* Ultra Modern Chat Widget */
+    #xara-chat {
+      position: fixed;
+      right: 24px;
+      bottom: 100px;
+      z-index: 9999;
+      width: 400px;
+      max-width: 95vw;
+      height: 600px;
+      max-height: 80vh;
+      background: var(--gradient-card);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      box-shadow: var(--shadow-2xl);
+      display: none;
+      overflow: hidden;
+      backdrop-filter: var(--blur);
+    }
+    
+    #xara-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px 24px;
+      border-bottom: 1px solid var(--line);
+      background: var(--gradient-card);
+      font-weight: 600;
+      font-size: 1.1rem;
+      letter-spacing: -0.025em;
+    }
+    
+    #xara-title {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    
+    #xara-title img {
+      height: 24px;
+      width: 24px;
+      border-radius: 8px;
+      border: 1px solid #e5e7eb;
+      object-fit: cover;
+      background: #ffffff;
+      padding: 2px;
+    }
+    
+    #xara-close {
+      background: transparent;
+      border: 0;
+      color: var(--text-muted);
+      font-size: 20px;
+      cursor: pointer;
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.2s ease;
+    }
+    
+    #xara-close:hover {
+      background: var(--card-hover);
+      color: var(--text);
+    }
+    
+    #xara-body {
+      display: flex;
+      flex-direction: column;
+      height: calc(100% - 80px);
+    }
+    
+    #xara-feed {
+      flex: 1;
+      overflow: auto;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    
+    .msg {
+      display: flex;
+      gap: 12px;
+      max-width: 85%;
+      animation: slideIn 0.3s ease-out;
+    }
+    
+    @keyframes slideIn {
+      from {
+        opacity: 0;
+        transform: translateY(10px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    
+    .msg .avatar {
+      height: 32px;
+      width: 32px;
+      border-radius: 50%;
+      margin-top: 4px;
+      border: 2px solid var(--line);
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    
+    .msg.bot .avatar {
+      border-color: #e5e7eb;
+    }
+    
+    .msg.user .avatar {
+      border-color: var(--accent);
+    }
+    
+    .bubble {
+      padding: 12px 16px;
+      border-radius: 20px;
+      line-height: 1.5;
+      font-size: 15px;
+      backdrop-filter: var(--blur);
+    }
+    
+    .bot .bubble {
+      background: var(--card);
+      border: 1px solid var(--line);
+      color: var(--text);
+    }
+    
+    .user {
+      align-self: flex-end;
+    }
+    
+    .user .bubble {
+      background: var(--gradient-accent);
+      border: 1px solid var(--accent);
+      color: #fff;
+    }
+    
+    #xara-form {
+      display: flex;
+      gap: 12px;
+      padding: 20px 24px;
+      border-top: 1px solid var(--line);
+      background: var(--gradient-card);
+    }
+    
+    #xara-input {
+      flex: 1;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      padding: 12px 20px;
+      color: var(--text);
+      font-size: 15px;
+      outline: 0;
+      transition: all 0.2s ease;
+      backdrop-filter: var(--blur);
+    }
+    
+    #xara-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
+    }
+    
+    #xara-send {
+      background: var(--gradient-accent);
+      border: 0;
+      border-radius: 20px 20px 20px 4px;
+      width: 48px;
+      height: 44px;
+      color: #fff;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      transition: all 0.2s ease;
+      box-shadow: var(--shadow-md);
+      position: relative;
+      overflow: hidden;
+    }
+    
+    #xara-send::before {
+      content: '';
+      position: absolute;
+      right: -2px;
+      bottom: 0;
+      width: 0;
+      height: 0;
+      border-left: 8px solid var(--accent);
+      border-top: 8px solid transparent;
+      border-bottom: 8px solid transparent;
+    }
+    
+    #xara-send::after {
+      content: '➤';
+      font-size: 18px;
+      font-weight: bold;
+      position: relative;
+      z-index: 1;
+    }
+    
+    #mic {
+      background: var(--gradient-accent);
+      border: 0;
+      border-radius: 50%;
+      width: 44px;
+      height: 44px;
+      color: #fff;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      transition: all 0.2s ease;
+      box-shadow: var(--shadow-md);
+    }
+    
+    #xara-send:hover {
+      transform: scale(1.05);
+      box-shadow: var(--shadow-lg);
+    }
+    
+    #xara-send:hover::after {
+      transform: translateX(2px);
+    }
+    
+    #mic:hover {
+      transform: scale(1.05);
+      box-shadow: var(--shadow-lg);
+    }
+    
+    #mic.recording {
+      background: var(--error);
+      animation: pulse 1s infinite;
+    }
+    
+    @keyframes pulse {
+      0% { transform: scale(1); }
+      50% { transform: scale(1.05); }
+      100% { transform: scale(1); }
+    }
+    
+    /* Typing dots animation */
+    .typing-dots {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 12px 16px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      margin: 16px 0;
+      max-width: 85%;
+    }
+    
+    .typing-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      animation: typingDot 1.4s infinite ease-in-out;
+    }
+    
+    .typing-dot:nth-child(1) {
+      animation-delay: -0.32s;
+    }
+    
+    .typing-dot:nth-child(2) {
+      animation-delay: -0.16s;
+    }
+    
+    .typing-dot:nth-child(3) {
+      animation-delay: 0s;
+    }
+    
+    @keyframes typingDot {
+      0%, 80%, 100% {
+        transform: scale(0.8);
+        opacity: 0.5;
+      }
+      40% {
+        transform: scale(1);
+        opacity: 1;
+      }
+    }
+    
+    /* Scrollbar Styling */
+    #xara-feed::-webkit-scrollbar {
+      width: 6px;
+    }
+    
+    #xara-feed::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    
+    #xara-feed::-webkit-scrollbar-thumb {
+      background: var(--line);
+      border-radius: 3px;
+    }
+    
+    #xara-feed::-webkit-scrollbar-thumb:hover {
+      background: var(--text-muted);
+    }
+    
+    /* Responsive Design */
+    @media (max-width: 768px) {
+      header {
+        padding: 24px 32px;
+        font-size: 1.5rem;
+      }
+      
+      main {
+        padding: 60px 32px;
+      }
+      
+      .welcome-message {
+        padding: 32px 24px;
+        margin: 32px auto;
+      }
+      
+      .welcome-message h2 {
+        font-size: 1.75rem;
+      }
+      
+      main p {
+        font-size: 1.25rem;
+      }
+    }
+    
+    @media (max-width: 480px) {
+      #xara-chat {
+        right: 0;
+        bottom: 0;
+        width: 100%;
+        height: 100%;
+        border-radius: 0;
+        max-height: 100vh;
+      }
+      
+      main {
+        padding: 40px 20px;
+      }
+      
+      header {
+        padding: 20px 24px;
+        font-size: 1.25rem;
+      }
+      
+      .welcome-message {
+        padding: 24px 20px;
+        margin: 24px auto;
+      }
+      
+      .welcome-message h2 {
+        font-size: 1.5rem;
+      }
+      
+      main p {
+        font-size: 1.1rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>D Luxe Lab</header>
+  <main>
+    <div class="welcome-message">
+      <h2>Welcome to D Luxe Lab</h2>
+      <p>Your premier destination for cosmetic and aesthetic treatments in Toronto. Experience cutting-edge beauty technology with our AI-powered assistant, Bella, ready to help you with appointments, information, and personalized aesthetic care.</p>
+    </div>
+    <p>Click the chat bubble at bottom-right to start a conversation with <strong>Bella Cosmetic Assistant</strong> and discover how we can help you achieve your aesthetic goals.</p>
+  </main>
+
+  <!-- Launcher button with a generic chat icon -->
+  <button id="xara-launcher" title="Chat" onclick="showChat()"><img src="https://res.cloudinary.com/dgdcspjw6/image/upload/v1759636214/Untitled_design_39_a43luz.png" alt="Chat"/></button>
+
+  <!-- Chat widget -->
+  <div id="xara-chat" aria-live="polite">
+    <div id="xara-header">
+      <div id="xara-title">
+        <img id="brandmark" src="https://res.cloudinary.com/dgdcspjw6/image/upload/v1759636214/Untitled_design_39_a43luz.png" alt="D Luxe Lab Logo" style="width: 24px; height: 24px; border-radius: 4px; margin-right: 8px;"/>
+        Bella Cosmetic Assistant
+      </div>
+      <button id="xara-close" title="Close" onclick="hideChat()">✕</button>
+    </div>
+    <div id="xara-body">
+      <div id="xara-feed"></div>
+      <form id="xara-form">
+        <button type="button" id="mic" title="Hold to speak">🎤</button>
+         <input id="xara-input" type="text" placeholder="Type your message or hold 🎤 to speak..."/>
+        <button id="xara-send" type="submit" title="Send message"></button>
+      </form>
+    </div>
+  </div>
+
+  <audio id="voice" preload="auto"></audio>
+
+<script>
+console.log('Script starting...');
+
+// Get elements
+const modal = document.getElementById('xara-chat');
+const feed = document.getElementById('xara-feed');
+const form = document.getElementById('xara-form');
+const input = document.getElementById('xara-input');
+const micBtn = document.getElementById('mic');
+
+// Session management
+let sid = localStorage.getItem('xtn_session_id');
+if(!sid){
+  sid = crypto.randomUUID();
+  localStorage.setItem('xtn_session_id', sid);
+}
+
+// Message rendering
+function addMsg(role, html){
+  const wrap = document.createElement('div');
+  wrap.className = 'msg ' + (role==='bot'?'bot':'user');
+
+  // Create avatar
+  const avatar = document.createElement('div');
+  avatar.className = 'avatar';
+  
+  if (role === 'bot') {
+    // Agent avatar with logo
+    avatar.innerHTML = '<img src="https://res.cloudinary.com/dgdcspjw6/image/upload/v1759636214/Untitled_design_39_a43luz.png" alt="Agent" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: #ffffff; padding: 2px;"/>';
+  } else {
+    // User avatar with generic icon
+    avatar.innerHTML = '<div style="width: 100%; height: 100%; border-radius: 50%; background: #6366f1; display: flex; align-items: center; justify-content: center; color: white; font-weight: 600; font-size: 14px;">👤</div>';
+  }
+
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  
+  // Enhanced formatting with line breaks and HTML support
+  bubble.innerHTML = html.split('\\n').join('<br>');
+
+  // For user messages, add avatar after bubble (right side)
+  if (role === 'user') {
+    wrap.appendChild(bubble);
+    wrap.appendChild(avatar);
+  } else {
+    // For bot messages, add avatar before bubble (left side)
+    wrap.appendChild(avatar);
+    wrap.appendChild(bubble);
+  }
+  
+  feed.appendChild(wrap);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+// Show typing dots
+function showTypingDots() {
+  const wrap = document.createElement('div');
+  wrap.className = 'msg bot';
+  wrap.id = 'typing-indicator';
+
+  // Create avatar
+  const avatar = document.createElement('div');
+  avatar.className = 'avatar';
+  avatar.innerHTML = '<img src="https://res.cloudinary.com/dgdcspjw6/image/upload/v1759636214/Untitled_design_39_a43luz.png" alt="Agent" style="width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: #ffffff; padding: 2px;"/>';
+
+  // Create typing dots
+  const typingDots = document.createElement('div');
+  typingDots.className = 'typing-dots';
+  typingDots.innerHTML = '<div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div>';
+
+  wrap.appendChild(avatar);
+  wrap.appendChild(typingDots);
+  feed.appendChild(wrap);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+// Hide typing dots
+function hideTypingDots() {
+  const typingIndicator = document.getElementById('typing-indicator');
+  if (typingIndicator) {
+    typingIndicator.remove();
+  }
+}
+
+// Chat functions
+function showChat() {
+  console.log('showChat called!');
+  if (modal) {
+    modal.style.display = 'block';
+    if (input) {
+      input.focus();
+    }
+    if(!feed.dataset.greeted){
+      addMsg('bot', 'Hi there! 👋 I am Bella, your friendly cosmetic assistant at D Luxe Lab. I am here to help make your aesthetic journey smooth and personalized. Whether you need to book a treatment, learn about our services, or have questions about our Yorkville location, I am happy to help! What can I do for you today?');
+      feed.dataset.greeted = '1';
+    }
+  }
+}
+
+function hideChat() {
+  if (modal) {
+    modal.style.display = 'none';
+  }
+}
+
+// Make functions global
+window.showChat = showChat;
+window.hideChat = hideChat;
+
+// Form submission
+if (form) {
+  form.addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    const text = input.value.trim();
+    if(!text) return;
+    
+    // Add user message
+    addMsg('user', text);
+    input.value = '';
+    
+    // Show typing dots
+    showTypingDots();
+    
+    try {
+      const r = await fetch('/chat', {
+        method:'POST',
+        headers:{'Content-Type':'application/x-www-form-urlencoded'},
+        body:new URLSearchParams({session_id: sid, text})
+      });
+      const data = await r.json();
+      
+      // Hide typing dots and show response
+      hideTypingDots();
+      addMsg('bot', data.reply);
+    } catch (error) {
+      console.error('Error:', error);
+      hideTypingDots();
+      addMsg('bot', 'Sorry, there was an error. Please try again.');
+    }
+  });
+}
+
+// Speech-to-Text functionality
+let isRecording = false;
+let recognition = null;
+let hasProcessedSpeech = false;
+let speechTimeout = null;
+
+// Initialize speech recognition
+function initSpeechRecognition() {
+  if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    recognition = new SpeechRecognition();
+    
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = 'en-US';
+    recognition.maxAlternatives = 1;
+    
+    recognition.onstart = function() {
+      isRecording = true;
+      hasProcessedSpeech = false;
+      micBtn.classList.add('recording');
+      micBtn.innerHTML = '⏹️';
+      console.log('Speech recognition started');
+      
+      // Set a timeout to stop recording after 10 seconds
+      speechTimeout = setTimeout(() => {
+        if (isRecording) {
+          recognition.stop();
+        }
+      }, 10000);
+    };
+    
+    recognition.onresult = function(event) {
+      let finalTranscript = '';
+      let interimTranscript = '';
+      
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcript = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalTranscript += transcript;
+        } else {
+          interimTranscript += transcript;
+        }
+      }
+      
+      // Show interim results in input field
+      if (interimTranscript) {
+        input.value = interimTranscript;
+      }
+      
+      // Process final transcript
+      if (finalTranscript && !hasProcessedSpeech) {
+        hasProcessedSpeech = true;
+        input.value = finalTranscript.trim();
+        
+        // Auto-submit after a longer delay to prevent multiple submissions
+        setTimeout(() => {
+          if (input.value.trim() && !isRecording) {
+            form.dispatchEvent(new Event('submit'));
+          }
+        }, 1500);
+      }
+    };
+    
+    recognition.onerror = function(event) {
+      console.error('Speech recognition error:', event.error);
+      isRecording = false;
+      hasProcessedSpeech = false;
+      micBtn.classList.remove('recording');
+      micBtn.innerHTML = '🎤';
+      
+      // Clear timeout
+      if (speechTimeout) {
+        clearTimeout(speechTimeout);
+        speechTimeout = null;
+      }
+      
+      // Show user-friendly error message
+      let errorMsg = 'Sorry, there was an error with speech recognition.';
+      if (event.error === 'no-speech') {
+        errorMsg = 'No speech detected. Please try again.';
+      } else if (event.error === 'not-allowed') {
+        errorMsg = 'Microphone access denied. Please allow microphone access.';
+      } else if (event.error === 'network') {
+        errorMsg = 'Network error. Please check your connection.';
+      }
+      
+      // Temporarily show error in input field
+      const originalPlaceholder = input.placeholder;
+      input.placeholder = errorMsg;
+      input.style.color = '#ef4444';
+      setTimeout(() => {
+        input.placeholder = originalPlaceholder;
+        input.style.color = '';
+      }, 3000);
+    };
+    
+    recognition.onend = function() {
+      isRecording = false;
+      micBtn.classList.remove('recording');
+      micBtn.innerHTML = '🎤';
+      console.log('Speech recognition ended');
+      
+      // Clear timeout
+      if (speechTimeout) {
+        clearTimeout(speechTimeout);
+        speechTimeout = null;
+      }
+      
+      // If we have text and haven't processed it yet, submit it
+      if (input.value.trim() && !hasProcessedSpeech) {
+        hasProcessedSpeech = true;
+        setTimeout(() => {
+          if (input.value.trim()) {
+            form.dispatchEvent(new Event('submit'));
+          }
+        }, 500);
+      }
+    };
+  } else {
+    // Hide mic button if speech recognition is not supported
+    if (micBtn) {
+      micBtn.style.display = 'none';
+    }
+  }
+}
+
+// Push-to-talk functionality
+if (micBtn) {
+  // Mouse events for desktop
+  micBtn.addEventListener('mousedown', function() {
+    if (!recognition) {
+      initSpeechRecognition();
+    }
+    
+    if (!isRecording) {
+      try {
+        hasProcessedSpeech = false;
+        recognition.start();
+      } catch (error) {
+        console.error('Error starting speech recognition:', error);
+        micBtn.innerHTML = '🎤';
+        micBtn.classList.remove('recording');
+      }
+    }
+  });
+  
+  micBtn.addEventListener('mouseup', function() {
+    if (isRecording) {
+      recognition.stop();
+    }
+  });
+  
+  micBtn.addEventListener('mouseleave', function() {
+    if (isRecording) {
+      recognition.stop();
+    }
+  });
+  
+  // Touch events for mobile
+  micBtn.addEventListener('touchstart', function(e) {
+    e.preventDefault();
+    if (!recognition) {
+      initSpeechRecognition();
+    }
+    
+    if (!isRecording) {
+      try {
+        hasProcessedSpeech = false;
+        recognition.start();
+      } catch (error) {
+        console.error('Error starting speech recognition:', error);
+        micBtn.innerHTML = '🎤';
+        micBtn.classList.remove('recording');
+      }
+    }
+  });
+  
+  micBtn.addEventListener('touchend', function(e) {
+    e.preventDefault();
+    if (isRecording) {
+      recognition.stop();
+    }
+  });
+  
+  // Click as fallback
+  micBtn.addEventListener('click', function(e) {
+    e.preventDefault();
+    // This will be handled by mousedown/mouseup
+  });
+}
+
+// Initialize speech recognition on page load
+initSpeechRecognition();
+
+console.log('Functions defined');
+</script>
+</body>
+</html>
